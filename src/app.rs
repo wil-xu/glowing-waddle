@@ -14,7 +14,9 @@ use ratatui::layout::Rect;
 use crate::data;
 use crate::data::Comment;
 use crate::data::Group;
+use crate::data::MAX_BODY_CHARS;
 use crate::data::MAX_COMMENT_CHARS;
+use crate::data::MAX_TITLE_CHARS;
 use crate::data::Post;
 use crate::data::Vote;
 
@@ -96,6 +98,32 @@ pub(crate) enum Mode {
         scroll: u16,
         restore: u16,
     },
+    /// The Create a post form, in place of the feed column. Its fields are
+    /// in `App.form`. The feed underneath (feed, sort, kept search, `view`,
+    /// `selected`, `offset`, view) is left alone, so Esc goes back to it as
+    /// it was.
+    Create,
+}
+
+/// Which field of the Create a post form has the focus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Field {
+    #[default]
+    Title,
+    Body,
+}
+
+/// The Create a post form's state, while it is open (`Mode::Create`). Reset
+/// whenever the form opens, and on Esc and a post. Session state only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PostForm {
+    /// The group it posts to, an index into `App.groups`.
+    pub group: usize,
+    /// Raw as typed, at most `MAX_TITLE_CHARS` chars. Required.
+    pub title: String,
+    /// Raw as typed, at most `MAX_BODY_CHARS` chars. Optional.
+    pub body: String,
+    pub field: Field,
 }
 
 /// The `?` help overlay, while it is open. It sits on top of whatever mode
@@ -308,6 +336,9 @@ pub(crate) enum Target {
     Help,
     /// The `Reply` label on a comment's action row in the post view.
     Reply(CommentPath),
+    /// The right sidebar's "Create Post" button, exactly its drawn cells.
+    /// Only drawn on Home, Popular, All, Saved and Hidden.
+    CreatePost,
 }
 
 /// What the most recent frame drew where, written by the renderer on every
@@ -400,6 +431,8 @@ pub(crate) struct App {
     /// Find in comments, while the bar is open (`Mode::Find`) or a find is
     /// active. Cleared when a post is opened and when you go back to the feed.
     pub find: Option<Find>,
+    /// The Create a post form. Only used in `Mode::Create`.
+    pub form: PostForm,
     pub status: Option<&'static str>,
     /// The `Match k of N` toast after `n`/`p` with a find active. A toast
     /// like `status` (which only holds fixed strings), cleared with it.
@@ -554,7 +587,7 @@ impl Query {
         if self.text.is_empty() {
             return true;
         }
-        let fields = [post.title, post.body, post.author, group].map(folded);
+        let fields = [&*post.title, &*post.body, post.author, group].map(folded);
         self.text
             .iter()
             .all(|term| fields.iter().any(|field| field.contains(term.as_str())))
@@ -626,6 +659,7 @@ impl App {
             hits: None,
             draft: String::new(),
             find: None,
+            form: PostForm::default(),
             status: None,
             match_toast: None,
             karma: 1_337,
@@ -679,7 +713,11 @@ impl App {
         let posts = &self.posts;
         match self.sort {
             Sort::Hot => view.sort_by(|&a, &b| hot(&posts[b]).total_cmp(&hot(&posts[a]))),
-            Sort::New => view.sort_by_key(|&i| posts[i].hours_ago),
+            // Your posts are newer than any seed post of the same age, and
+            // the later of two of yours is the newer.
+            Sort::New => {
+                view.sort_by_key(|&i| (posts[i].hours_ago, Reverse(posts[i].mine.then_some(i))));
+            }
             Sort::Top => view.sort_by_key(|&i| Reverse(posts[i].score)),
             Sort::Rising => view.sort_by(|&a, &b| rising(&posts[b]).total_cmp(&rising(&posts[a]))),
         }
@@ -962,18 +1000,19 @@ impl App {
             Mode::Post { scroll } => self.on_post_key(key.code, scroll),
             Mode::Compose { scroll, restore } => self.on_compose_key(key, scroll, restore),
             Mode::Find { scroll, restore } => self.on_find_key(key, scroll, restore),
+            Mode::Create => self.on_create_key(key),
         }
     }
 
     /// Whether `on_mouse` acts on `event` at all: a left press or the wheel,
-    /// after the first frame, outside search mode, the composer and the find
-    /// bar. The rest change nothing, so the event loop doesn't redraw for
-    /// them.
+    /// after the first frame, outside search mode, the composer, the find
+    /// bar and the Create a post form. The rest change nothing, so the event
+    /// loop doesn't redraw for them.
     pub(crate) fn handles_mouse(&self, event: &MouseEvent) -> bool {
         self.hits.is_some()
             && !matches!(
                 self.mode,
-                Mode::Search | Mode::Compose { .. } | Mode::Find { .. }
+                Mode::Search | Mode::Compose { .. } | Mode::Find { .. } | Mode::Create
             )
             && matches!(
                 event.kind,
@@ -1033,7 +1072,7 @@ impl App {
                 Some(Target::Reply(path)) => self.click_reply(path, scroll),
                 _ => {}
             },
-            (Mode::Search | Mode::Compose { .. } | Mode::Find { .. }, _) => {}
+            (Mode::Search | Mode::Compose { .. } | Mode::Find { .. } | Mode::Create, _) => {}
         }
     }
 
@@ -1058,6 +1097,10 @@ impl App {
                 self.refresh();
             }
             Target::Search => self.mode = Mode::Search,
+            // Only drawn outside the group feeds, whose About box has the
+            // Join button there instead: a region left from a frame before a
+            // feed change does nothing.
+            Target::CreatePost if !matches!(self.feed, Feed::Group(_)) => self.open_form(),
             _ => {}
         }
     }
@@ -1267,8 +1310,90 @@ impl App {
             KeyCode::Char('[') => self.cycle_feed(false),
             KeyCode::Char('/') => self.mode = Mode::Search,
             KeyCode::Char('?') => self.help = Some(Help::default()),
+            KeyCode::Char('C') => self.open_form(),
             _ => {}
         }
+    }
+
+    /// Opens the Create a post form, empty, on the current group in a group
+    /// feed, else on the first joined group in seed order, or the first group
+    /// when none is joined. Works in every feed, an empty one included, with
+    /// or without a kept search; none of them changes.
+    fn open_form(&mut self) {
+        if self.groups.is_empty() {
+            return;
+        }
+        let group = match self.feed {
+            Feed::Group(g) => g,
+            _ => self.groups.iter().position(|g| g.joined).unwrap_or(0),
+        };
+        self.form = PostForm {
+            group,
+            ..PostForm::default()
+        };
+        self.mode = Mode::Create;
+    }
+
+    /// The form types like the composer, into the focused field: every
+    /// printable key, unmodified or with Shift, up to the field's limit, and
+    /// any other modifier does nothing (Ctrl-C has already quit). `Tab` and
+    /// `BackTab` move the focus between Title and Body, `Up`/`Down` pick the
+    /// previous / next group, wrapping. There are no newlines: Enter posts.
+    /// Esc discards the form and goes back to the feed as it was.
+    fn on_create_key(&mut self, key: KeyEvent) {
+        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+            return;
+        }
+        let form = &mut self.form;
+        let (text, max) = match form.field {
+            Field::Title => (&mut form.title, MAX_TITLE_CHARS),
+            Field::Body => (&mut form.body, MAX_BODY_CHARS),
+        };
+        let groups = self.groups.len();
+        match key.code {
+            KeyCode::Esc => {
+                self.form = PostForm::default();
+                self.mode = Mode::Feed;
+            }
+            KeyCode::Enter => self.create_post(),
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Char(ch) if !ch.is_control() && text.chars().count() < max => text.push(ch),
+            KeyCode::Tab | KeyCode::BackTab => {
+                form.field = match form.field {
+                    Field::Title => Field::Body,
+                    Field::Body => Field::Title,
+                };
+            }
+            KeyCode::Down if groups > 0 => form.group = (form.group + 1) % groups,
+            KeyCode::Up if groups > 0 => form.group = (form.group + groups - 1) % groups,
+            _ => {}
+        }
+    }
+
+    /// Posts the form, title and body trimmed, as your post (`Post::yours`),
+    /// appended to `posts` so no index changes. A title with no
+    /// non-whitespace text does nothing and keeps the form open. Then goes to
+    /// the post's group feed, sorted by New with no search, where your post
+    /// is first, and opens it.
+    fn create_post(&mut self) {
+        let title = self.form.title.trim();
+        if title.is_empty() {
+            return;
+        }
+        let group = self.form.group;
+        let post = Post::yours(group, title.to_owned(), self.form.body.trim().to_owned());
+        self.form = PostForm::default();
+        self.posts.push(post);
+        let new = self.posts.len() - 1;
+        self.feed = Feed::Group(group);
+        self.sort = Sort::New;
+        self.query.clear();
+        self.refresh();
+        self.selected = self.view.iter().position(|&i| i == new).unwrap_or(0);
+        self.open_post();
+        self.status = Some("Post created");
     }
 
     /// While the help is open every key ends here. `?`, `Esc` and `q` close
@@ -1405,7 +1530,7 @@ mod tests {
             group,
             score,
             hours_ago,
-            title,
+            title: title.into(),
             ..Default::default()
         }
     }
@@ -1432,8 +1557,8 @@ mod tests {
         )
     }
 
-    fn titles(app: &App) -> Vec<&'static str> {
-        app.view.iter().map(|&i| app.posts[i].title).collect()
+    fn titles(app: &App) -> Vec<&str> {
+        app.view.iter().map(|&i| &*app.posts[i].title).collect()
     }
 
     #[test]
@@ -1853,12 +1978,12 @@ mod tests {
     }
 
     fn search_sample() -> App {
-        let p = |group, author, flair, title, body| Post {
+        let p = |group, author, flair, title: &'static str, body: &'static str| Post {
             group,
             author,
             flair,
-            title,
-            body,
+            title: title.into(),
+            body: body.into(),
             score: 100,
             hours_ago: 1,
             ..Default::default()
@@ -1909,14 +2034,14 @@ mod tests {
     const PIZZA: &str = "Pizza ranking";
 
     /// Types `query` live into a fresh `search_sample` and returns the titles.
-    fn searched(query: &str) -> Vec<&'static str> {
+    fn searched(query: &str) -> Vec<String> {
         let mut app = search_sample();
         assert_eq!(titles(&app), [DEAD, ESPRESSO, PAGED, PIZZA]);
         press(&mut app, KeyCode::Char('/'));
         press_str(&mut app, query);
         assert_eq!(app.search, Query::parse(query), "parsed on every rebuild");
         assert_eq!(app.selected, 0);
-        titles(&app)
+        titles(&app).into_iter().map(str::to_owned).collect()
     }
 
     #[test]
@@ -2508,7 +2633,7 @@ mod tests {
         assert_eq!((app.posts[mid].score, app.posts[mid].saved), (601, true));
         assert_eq!(titles(&app), ["old huge", "mid"], "no re-sort");
         press(&mut app, KeyCode::Enter);
-        assert_eq!(app.selected_post().map(|p| p.title), Some("mid"));
+        assert_eq!(app.selected_post().map(|p| &*p.title), Some("mid"));
         press(&mut app, KeyCode::Esc);
 
         press(&mut app, KeyCode::Char('h'));
@@ -3370,7 +3495,7 @@ mod tests {
     fn find_sample() -> App {
         let c = |author, body| data::c(author, 1, 1, body);
         let mut post = post(0, 50, 1, "Thread");
-        post.body = "The rollback secret";
+        post.body = "The rollback secret".into();
         post.comments = vec![
             c("alice", "Rollback plan?").with(vec![
                 c("bob", "no idea").with(vec![
@@ -4054,11 +4179,11 @@ mod tests {
     // ---- Read posts ----
 
     /// The titles of the read posts, in seed order.
-    fn read_titles(app: &App) -> Vec<&'static str> {
+    fn read_titles(app: &App) -> Vec<&str> {
         app.posts
             .iter()
             .filter(|p| p.read)
-            .map(|p| p.title)
+            .map(|p| &*p.title)
             .collect()
     }
 
@@ -4247,11 +4372,11 @@ mod tests {
         App::with_data(vec![group("Food", true), group("Engineering", true)], posts)
     }
 
-    fn read_searched(query: &str) -> Vec<&'static str> {
+    fn read_searched(query: &str) -> Vec<String> {
         let mut app = read_sample();
         press(&mut app, KeyCode::Char('/'));
         press_str(&mut app, query);
-        titles(&app)
+        titles(&app).into_iter().map(str::to_owned).collect()
     }
 
     #[test]
@@ -4343,5 +4468,681 @@ mod tests {
         press(&mut app, KeyCode::Char(']'));
         press(&mut app, KeyCode::Char('['));
         assert_eq!(titles(&app), Vec::<&str>::new(), "a feed change rebuilds");
+    }
+
+    // ---- Create a post ----
+
+    /// Three groups, the first not joined, with a post in each.
+    fn create_sample() -> App {
+        App::with_data(
+            vec![
+                group("Dogs", false),
+                group("Eng", true),
+                group("Food", true),
+            ],
+            vec![
+                post(1, 900, 2, "eng post"),
+                post(2, 50, 5, "food post"),
+                post(0, 700, 30, "dogs post"),
+                post(1, 20, 7, "eng again"),
+            ],
+        )
+    }
+
+    /// Everything about the feed that the form must leave alone.
+    fn feed_state(app: &App) -> String {
+        format!(
+            "{:?}",
+            (
+                app.feed,
+                app.sort,
+                app.density,
+                &app.query,
+                &app.search,
+                &app.view,
+                (app.selected, app.offset),
+                &app.posts,
+            )
+        )
+    }
+
+    fn press_with(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+        app.on_key(KeyEvent::new(code, modifiers));
+    }
+
+    /// Presses `C`, checks that it opened an empty form on `group` and
+    /// changed nothing else, then cancels it with Esc and checks that the
+    /// feed is exactly as it was.
+    fn opens_form(app: &mut App, group: usize, why: &str) {
+        let before = feed_state(app);
+        press(app, KeyCode::Char('C'));
+        assert_eq!(app.mode, Mode::Create, "{why}");
+        assert_eq!(
+            app.form,
+            PostForm {
+                group,
+                ..PostForm::default()
+            },
+            "{why}"
+        );
+        assert_eq!(feed_state(app), before, "{why}");
+        press(app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Feed, "{why}");
+        assert_eq!(feed_state(app), before, "{why}: Esc");
+    }
+
+    /// Opens the form, types `title`, and `body` after a Tab, and posts.
+    fn create(app: &mut App, title: &str, body: &str) {
+        press(app, KeyCode::Char('C'));
+        press_str(app, title);
+        press(app, KeyCode::Tab);
+        press_str(app, body);
+        press(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn capital_c_opens_the_form_in_every_feed_and_view() {
+        // Home: the first joined group in seed order, not the unjoined Dogs.
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('j'));
+        opens_form(&mut app, 1, "Home");
+        press(&mut app, KeyCode::Char('v'));
+        opens_form(&mut app, 1, "Home, Compact");
+        for (feed, group) in [
+            (Feed::Popular, 1),
+            (Feed::All, 1),
+            (Feed::Group(0), 0),
+            (Feed::Group(1), 1),
+            (Feed::Group(2), 2),
+        ] {
+            go_to(&mut app, feed);
+            for _ in 0..2 {
+                press(&mut app, KeyCode::Char('v'));
+                let why = format!("{feed:?} {:?}", app.density);
+                opens_form(&mut app, group, &why);
+            }
+        }
+
+        // An empty feed, in both views.
+        let mut app = create_sample();
+        go_to(&mut app, Feed::Saved);
+        assert!(app.view.is_empty());
+        opens_form(&mut app, 1, "empty Saved");
+        press(&mut app, KeyCode::Char('v'));
+        opens_form(&mut app, 1, "empty Saved, Compact");
+
+        // A kept search, on Home and on a group feed, in both views.
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "post");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('j'));
+        opens_form(&mut app, 1, "kept search");
+        press(&mut app, KeyCode::Char('v'));
+        opens_form(&mut app, 1, "kept search, Compact");
+        go_to(&mut app, Feed::Group(2));
+        assert_eq!(app.query, "post", "a feed change keeps the search");
+        opens_form(&mut app, 2, "kept search on a group");
+
+        // No group joined: the first group.
+        let mut app = create_sample();
+        for group in &mut app.groups {
+            group.joined = false;
+        }
+        app.refresh();
+        assert!(app.view.is_empty());
+        opens_form(&mut app, 0, "nothing joined");
+    }
+
+    #[test]
+    fn capital_c_does_nothing_in_the_post_view_and_is_typed_elsewhere() {
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(app.mode, Mode::Post { scroll: 0 }, "post view");
+        assert_eq!(app.form, PostForm::default());
+
+        press(&mut app, KeyCode::Char('r'));
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(app.draft, "C", "composer");
+        assert!(matches!(app.mode, Mode::Compose { .. }));
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(app.find.as_ref().map(|f| f.text.as_str()), Some("C"));
+        assert!(matches!(app.mode, Mode::Find { .. }), "find bar");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Feed);
+
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!((app.mode, app.query.as_str()), (Mode::Search, "C"));
+        press(&mut app, KeyCode::Esc);
+
+        // Swallowed with the help open, from the feed and the post view.
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!((app.mode, app.help), (Mode::Feed, Some(Help::default())));
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert!(app.help.is_some());
+        assert_eq!(app.form, PostForm::default());
+    }
+
+    #[test]
+    fn a_click_on_create_post_opens_the_form_where_it_is_drawn() {
+        let mut app = create_sample();
+        click_target(&mut app, Target::CreatePost);
+        assert_eq!(app.mode, Mode::Create, "Home");
+        assert_eq!(app.form.group, 1);
+        press(&mut app, KeyCode::Esc);
+
+        // On a group feed the About box has the Join button there instead: a
+        // region left from an earlier frame does nothing.
+        go_to(&mut app, Feed::Group(2));
+        click_target(&mut app, Target::CreatePost);
+        assert_eq!(app.mode, Mode::Feed, "group feed");
+
+        // Nothing before the first frame.
+        let mut app = create_sample();
+        assert_eq!(app.hits, None);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 1, 1);
+        assert_eq!(app.mode, Mode::Feed);
+
+        // Nor in the post view, or anywhere a click on it isn't a feed click.
+        press(&mut app, KeyCode::Enter);
+        click_target(&mut app, Target::CreatePost);
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+    }
+
+    #[test]
+    fn the_mouse_is_ignored_while_the_form_is_open() {
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('C'));
+        press_str(&mut app, "draft");
+        app.hits = Some(Hits {
+            regions: vec![(Rect::new(0, 0, 100, 100), Target::CreatePost)],
+            max_scroll: 0,
+        });
+        let before = (feed_state(&app), app.form.clone(), app.mode);
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Down(MouseButton::Right),
+            MouseEventKind::Up(MouseButton::Left),
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::Moved,
+            MouseEventKind::ScrollDown,
+            MouseEventKind::ScrollUp,
+        ] {
+            let event = MouseEvent {
+                kind,
+                column: 1,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            };
+            assert!(!app.handles_mouse(&event), "{kind:?}");
+            app.on_mouse(event);
+            assert_eq!(
+                (feed_state(&app), app.form.clone(), app.mode),
+                before,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_printable_key_is_typed_into_the_focused_field() {
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('C'));
+        let before = feed_state(&app);
+        let typed = "qjkazshmvcCJrnpgG?/[] 0123456789!ñ°";
+        press_str(&mut app, typed);
+        assert_eq!(
+            (app.form.title.as_str(), app.form.body.as_str()),
+            (typed, "")
+        );
+        assert_eq!(app.mode, Mode::Create);
+        assert!(!app.should_quit, "q is typed, not quit");
+        assert_eq!((app.status, app.help), (None, None), "nothing acted");
+        assert_eq!(feed_state(&app), before);
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.form.field, Field::Body);
+        press_str(&mut app, "q? C j");
+        assert_eq!(
+            (app.form.title.as_str(), app.form.body.as_str()),
+            (typed, "q? C j")
+        );
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(app.form.field, Field::Title);
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(
+            app.form.title,
+            typed.trim_end_matches("ñ°"),
+            "one char each"
+        );
+        app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(
+            app.form.field,
+            Field::Body,
+            "Shift-Tab as terminals send it"
+        );
+        assert!(!app.should_quit);
+        assert_eq!(feed_state(&app), before);
+    }
+
+    #[test]
+    fn backspace_on_an_empty_field_does_nothing() {
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('C'));
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(app.form.field, Field::Title);
+        press(&mut app, KeyCode::Tab);
+        press_str(&mut app, "b");
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(
+            (
+                app.form.title.as_str(),
+                app.form.body.as_str(),
+                app.form.field
+            ),
+            ("", "b", Field::Title),
+            "doesn't reach the body"
+        );
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(
+            (
+                app.form.title.as_str(),
+                app.form.body.as_str(),
+                app.form.field
+            ),
+            ("", "", Field::Body)
+        );
+        assert_eq!(app.mode, Mode::Create);
+    }
+
+    #[test]
+    fn the_fields_stop_at_300_and_2000_chars() {
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('C'));
+        press_str(&mut app, &"ñ".repeat(MAX_TITLE_CHARS));
+        assert_eq!(MAX_TITLE_CHARS, 300);
+        assert_eq!(app.form.title.len(), 600, "chars, not bytes");
+        press_str(&mut app, "xy");
+        assert_eq!(app.form.title.chars().count(), 300, "full");
+        assert!(!app.form.title.contains('x'));
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.form.title.chars().count(), 300);
+        assert!(app.form.title.ends_with("ñx"), "room again after Backspace");
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(MAX_BODY_CHARS, 2000);
+        press_str(&mut app, &"ñ".repeat(MAX_BODY_CHARS));
+        press_str(&mut app, "zz");
+        assert_eq!(app.form.body.chars().count(), 2000);
+        assert_eq!(app.form.body.len(), 4000);
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Char('z'));
+        assert!(app.form.body.ends_with("ñz"));
+        assert_eq!(app.form.title.chars().count(), 300, "the title untouched");
+    }
+
+    #[test]
+    fn up_and_down_pick_the_group_wrapping() {
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('C'));
+        let mut groups = Vec::new();
+        for code in [KeyCode::Down; 4] {
+            press(&mut app, code);
+            groups.push(app.form.group);
+        }
+        assert_eq!(groups, [2, 0, 1, 2], "joined or not, wrapping");
+        groups.clear();
+        for code in [KeyCode::Up; 4] {
+            press(&mut app, code);
+            groups.push(app.form.group);
+        }
+        assert_eq!(groups, [1, 0, 2, 1]);
+        assert_eq!(app.form.title, "", "nothing typed");
+        assert_eq!(app.feed, Feed::Home, "the feed stays");
+    }
+
+    #[test]
+    fn modified_and_other_keys_do_nothing_in_the_form() {
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('C'));
+        press_str(&mut app, "ab");
+        let before = (feed_state(&app), app.form.clone(), app.mode);
+        let ctrl = KeyModifiers::CONTROL;
+        let alt = KeyModifiers::ALT;
+        let none = KeyModifiers::NONE;
+        for (code, modifiers) in [
+            (KeyCode::Char('w'), ctrl),
+            (KeyCode::Char('u'), ctrl),
+            (KeyCode::Char('x'), alt),
+            (KeyCode::Char('q'), alt),
+            (KeyCode::Char('C'), ctrl | KeyModifiers::SHIFT),
+            (KeyCode::Char('j'), KeyModifiers::SUPER),
+            (KeyCode::Backspace, ctrl),
+            (KeyCode::Backspace, alt),
+            (KeyCode::Enter, ctrl),
+            (KeyCode::Enter, alt),
+            (KeyCode::Esc, alt),
+            (KeyCode::Tab, ctrl),
+            (KeyCode::Down, alt),
+            (KeyCode::Up, ctrl),
+            (KeyCode::Left, none),
+            (KeyCode::Right, none),
+            (KeyCode::Home, none),
+            (KeyCode::End, none),
+            (KeyCode::PageUp, none),
+            (KeyCode::PageDown, none),
+            (KeyCode::Delete, none),
+            (KeyCode::Insert, none),
+            (KeyCode::F(1), none),
+            (KeyCode::Char('\u{7}'), none),
+            (KeyCode::Char('\t'), none),
+        ] {
+            app.on_key(KeyEvent::new(code, modifiers));
+            let why = format!("{modifiers:?} {code:?}");
+            assert_eq!(
+                (feed_state(&app), app.form.clone(), app.mode),
+                before,
+                "{why}"
+            );
+            assert!(!app.should_quit, "{why}");
+        }
+        // Shift is how capitals and symbols arrive.
+        for ch in ['A', '?', 'Ñ'] {
+            press_with(&mut app, KeyCode::Char(ch), KeyModifiers::SHIFT);
+        }
+        assert_eq!(app.form.title, "abA?Ñ");
+        press_with(&mut app, KeyCode::Char('c'), ctrl);
+        assert!(app.should_quit, "Ctrl-C still quits");
+        assert_eq!(app.form.title, "abA?Ñ");
+    }
+
+    #[test]
+    fn enter_with_a_blank_title_does_nothing() {
+        for title in ["", "   ", "\u{a0}"] {
+            let mut app = create_sample();
+            press(&mut app, KeyCode::Char('C'));
+            press_str(&mut app, title);
+            press(&mut app, KeyCode::Tab);
+            press_str(&mut app, "a body");
+            let before = (feed_state(&app), app.form.clone());
+            press(&mut app, KeyCode::Enter);
+            press(&mut app, KeyCode::BackTab);
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.mode, Mode::Create, "{title:?}");
+            assert_eq!(app.posts.len(), 4, "{title:?}");
+            assert_eq!(app.status, None, "{title:?}");
+            let mut after = (feed_state(&app), app.form.clone());
+            after.1.field = Field::Body;
+            assert_eq!(after, before, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn posting_appends_your_post_and_opens_it_in_its_group_sorted_by_new() {
+        let mut app = create_sample();
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('j'));
+        let seed = format!("{:?}", app.posts);
+        press(&mut app, KeyCode::Char('C'));
+        press(&mut app, KeyCode::Down);
+        press_str(&mut app, "  Lunch  thoughts ");
+        press(&mut app, KeyCode::Tab);
+        press_str(&mut app, " the soup was good  ");
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.posts.len(), 5, "appended");
+        assert_eq!(format!("{:?}", &app.posts[..4]), seed, "no index changed");
+        let post = &app.posts[4];
+        assert_eq!(
+            (post.group, post.author, &*post.title, &*post.body),
+            (2, "you", "Lunch  thoughts", "the soup was good"),
+            "trimmed at both ends"
+        );
+        assert_eq!(
+            (post.flair, post.score, post.vote, post.hours_ago),
+            (None, 1, Vote::Up, 0)
+        );
+        assert_eq!((post.comment_count, post.comments.len()), (0, 0));
+        assert!(!post.saved && !post.hidden && post.read && post.mine);
+        assert!(matches!(post.title, std::borrow::Cow::Owned(_)));
+        assert!(matches!(post.body, std::borrow::Cow::Owned(_)));
+        // The seed stays borrowed: none of its text is allocated.
+        for seed in App::new().posts {
+            assert!(
+                matches!(seed.title, std::borrow::Cow::Borrowed(_)),
+                "{}",
+                seed.title
+            );
+            assert!(
+                matches!(seed.body, std::borrow::Cow::Borrowed(_)),
+                "{}",
+                seed.title
+            );
+            assert!(!seed.mine);
+        }
+
+        assert_eq!((app.feed, app.sort), (Feed::Group(2), Sort::New));
+        assert_eq!(app.view, [4, 1], "your post first");
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert_eq!(app.status, Some("Post created"));
+        assert_eq!(
+            (app.thread.clone(), app.find.clone()),
+            (Thread::default(), None)
+        );
+        assert_eq!(app.density, Density::Compact, "the view is kept");
+        assert_eq!(app.form, PostForm::default());
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Feed);
+        assert_eq!(
+            (app.view[app.selected], app.selected, app.offset),
+            (4, 0, 0)
+        );
+        assert_eq!(app.status, None);
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(
+            app.form.group, 2,
+            "the form starts on the group feed's group"
+        );
+        assert_eq!((app.form.title.as_str(), app.form.body.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn posting_without_a_body_clears_a_kept_search_and_q_lands_on_it() {
+        let mut app = create_sample();
+        go_to(&mut app, Feed::All);
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "dogs");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('4'));
+        create(&mut app, "Untitled", "");
+        let post = &app.posts[4];
+        assert_eq!((&*post.title, &*post.body, post.group), ("Untitled", "", 1));
+        assert_eq!((app.feed, app.sort), (Feed::Group(1), Sort::New));
+        assert_eq!(
+            (app.query.as_str(), app.search.clone()),
+            ("", Query::default())
+        );
+        assert_eq!(app.view, [4, 0, 3]);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!((app.mode, app.selected), (Mode::Feed, 0));
+        assert!(!app.should_quit, "q goes back from the post");
+        assert_eq!(app.selected_post().map(|p| p.mine), Some(true));
+    }
+
+    #[test]
+    fn two_posts_with_the_same_title_each_open_and_the_newest_comes_first() {
+        let mut app = create_sample();
+        create(&mut app, "Same", "first");
+        press(&mut app, KeyCode::Esc);
+        create(&mut app, "Same", "second");
+        assert_eq!(app.view, [5, 4, 0, 3], "newest first among yours");
+        assert_eq!(app.selected_post().map(|p| &*p.body), Some("second"));
+        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.selected, 0);
+        assert_eq!(
+            (app.posts[5].vote, app.posts[4].vote),
+            (Vote::None, Vote::Up)
+        );
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.selected_post().map(|p| &*p.body), Some("first"));
+    }
+
+    #[test]
+    fn esc_from_the_form_restores_the_feed_exactly_and_reopening_starts_empty() {
+        let mut app = create_sample();
+        go_to(&mut app, Feed::All);
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "o");
+        press(&mut app, KeyCode::Enter);
+        press_str(&mut app, "jj");
+        app.offset = 1;
+        let before = feed_state(&app);
+        press(&mut app, KeyCode::Char('C'));
+        press_str(&mut app, "a title");
+        press(&mut app, KeyCode::Tab);
+        press_str(&mut app, "a body");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Feed);
+        assert_eq!(feed_state(&app), before);
+        assert_eq!(app.form, PostForm::default(), "discarded");
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(
+            app.form,
+            PostForm {
+                group: 1,
+                ..PostForm::default()
+            },
+            "empty, on the starting group"
+        );
+    }
+
+    #[test]
+    fn your_post_follows_the_feed_rules_and_search() {
+        let mut app = create_sample();
+        // In Dogs, which isn't joined.
+        press(&mut app, KeyCode::Char('C'));
+        press(&mut app, KeyCode::Up);
+        press_str(&mut app, "Puppy pictures");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        // In Eng, which is: the form starts on Dogs, the feed it landed on.
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(app.form.group, 0);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('['));
+        create(&mut app, "Build is green", "for once");
+        press(&mut app, KeyCode::Esc);
+        let (dogs, eng) = (4, 5);
+        let listed = |app: &mut App, feed: Feed| {
+            go_to(app, feed);
+            app.view.clone()
+        };
+        let home = listed(&mut app, Feed::Home);
+        assert!(home.contains(&eng) && !home.contains(&dogs), "{home:?}");
+        let all = listed(&mut app, Feed::All);
+        assert!(all.contains(&eng) && all.contains(&dogs));
+        let popular = listed(&mut app, Feed::Popular);
+        assert!(
+            !popular.contains(&eng) && !popular.contains(&dogs),
+            "score 1"
+        );
+        // At 500 it is in Popular, like any other post.
+        app.posts[eng].score = 500;
+        app.refresh();
+        assert!(
+            app.view.contains(&eng) && !app.view.contains(&dogs),
+            "at 500"
+        );
+        app.posts[eng].score = 1;
+        app.refresh();
+        press(&mut app, KeyCode::Char('4'));
+        let rising = listed(&mut app, Feed::All);
+        assert!(
+            rising.contains(&eng) && rising.contains(&dogs),
+            "0 hours old"
+        );
+
+        press(&mut app, KeyCode::Char('2'));
+        let search = |app: &mut App, query: &str| {
+            press(app, KeyCode::Char('/'));
+            press_str(app, query);
+            let found = app.view.clone();
+            press(app, KeyCode::Esc);
+            found
+        };
+        assert_eq!(search(&mut app, "u/you"), [eng, dogs]);
+        assert_eq!(
+            search(&mut app, "you"),
+            [eng, dogs],
+            "the author as free text"
+        );
+        assert_eq!(search(&mut app, "puppy"), [dogs], "the title");
+        assert_eq!(search(&mut app, "once"), [eng], "the body");
+        assert_eq!(search(&mut app, "w/dogs"), [dogs, 2], "the group");
+        assert_eq!(search(&mut app, "is:read u/you"), [eng, dogs]);
+    }
+
+    #[test]
+    fn your_post_takes_votes_saves_hides_reads_and_comments() {
+        let mut app = create_sample();
+        create(&mut app, "Mine", "");
+        let i = app.view[app.selected];
+        // Votes, from the post view.
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!((app.posts[i].score, app.posts[i].vote), (0, Vote::None));
+        press(&mut app, KeyCode::Char('z'));
+        assert_eq!((app.posts[i].score, app.posts[i].vote), (-1, Vote::Down));
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!((app.posts[i].score, app.posts[i].vote), (1, Vote::Up));
+        // Save, mark unread, comment, reply, find.
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('m'));
+        assert!(app.posts[i].saved && !app.posts[i].read);
+        post_comment(&mut app, "first comment");
+        post_comment(&mut app, "a reply");
+        let post = &app.posts[i];
+        assert_eq!((post.comment_count, post.comments.len()), (2, 1));
+        assert_eq!(&*post.comments[0].replies[0].body, "a reply");
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "reply");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.match_number(), (1, 1));
+        press_str(&mut app, "q");
+        // In Saved, then hidden and unhidden.
+        go_to(&mut app, Feed::Saved);
+        assert_eq!(app.view, [i]);
+        press(&mut app, KeyCode::Char('h'));
+        assert!(app.view.is_empty() && app.posts[i].hidden);
+        go_to(&mut app, Feed::Hidden);
+        assert_eq!(app.view, [i]);
+        press(&mut app, KeyCode::Char('h'));
+        assert!(app.view.is_empty() && !app.posts[i].hidden);
+        go_to(&mut app, Feed::Group(1));
+        assert_eq!(app.view[0], i, "back in its group");
+        press(&mut app, KeyCode::Char('m'));
+        assert!(app.posts[i].read);
     }
 }

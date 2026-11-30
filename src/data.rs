@@ -26,6 +26,12 @@ pub(crate) const YOU: &str = "you";
 /// The most chars a comment you write can have.
 pub(crate) const MAX_COMMENT_CHARS: usize = 500;
 
+/// The most chars the title of a post you write can have.
+pub(crate) const MAX_TITLE_CHARS: usize = 300;
+
+/// The most chars the body of a post you write can have.
+pub(crate) const MAX_BODY_CHARS: usize = 2000;
+
 #[derive(Debug, Clone)]
 pub(crate) struct Comment {
     pub author: &'static str,
@@ -43,9 +49,14 @@ pub(crate) struct Comment {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Post {
     pub group: usize,
+    /// A literal for the seed, `YOU` for a post you write.
     pub author: &'static str,
-    pub title: &'static str,
-    pub body: &'static str,
+    /// Borrowed for the seed, owned for a post typed at runtime, like
+    /// `Comment::body`.
+    pub title: Cow<'static, str>,
+    /// Borrowed for the seed, owned for a post typed at runtime. Empty when
+    /// the post has no body.
+    pub body: Cow<'static, str>,
     pub flair: Option<&'static str>,
     pub score: i32,
     pub hours_ago: u32,
@@ -60,6 +71,33 @@ pub(crate) struct Post {
     /// Set when the post is opened, toggled by `m`. A read post's title is
     /// drawn muted in the feed.
     pub read: bool,
+    /// Written by you this session (see `Post::yours`). Never saved, and
+    /// never part of a state-file key, nor is anything under it.
+    pub mine: bool,
+}
+
+impl Post {
+    /// A post you just wrote in group `group`: by `u/you`, just now, with no
+    /// flair, already upvoted by you (score 1), no comments yet, and read,
+    /// since you wrote it. `body` may be empty.
+    pub(crate) fn yours(group: usize, title: String, body: String) -> Self {
+        Post {
+            group,
+            author: YOU,
+            title: Cow::Owned(title),
+            body: Cow::Owned(body),
+            flair: None,
+            score: 1,
+            hours_ago: 0,
+            comment_count: 0,
+            comments: Vec::new(),
+            vote: Vote::Up,
+            saved: false,
+            hidden: false,
+            read: true,
+            mine: true,
+        }
+    }
 }
 
 pub(crate) fn c(author: &'static str, score: i32, hours_ago: u32, body: &'static str) -> Comment {
@@ -185,10 +223,12 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 3,
             score: 1_243,
             flair: Some("Win"),
-            title: "We deleted 40k lines of dead code and the build got 30% faster",
-            body: "After six months of slowly untangling flags that had been fully rolled out \
+            title: Cow::Borrowed("We deleted 40k lines of dead code and the build got 30% faster"),
+            body: Cow::Borrowed(
+                "After six months of slowly untangling flags that had been fully rolled out \
                    since 2021, the team finally removed the last of them. Build times dropped \
                    from 11 minutes to under 8. Huge thanks to everyone who reviewed the 212 diffs.",
+            ),
             comment_count: 194,
             comments: vec![
                 c(
@@ -233,9 +273,11 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 1,
             score: 856,
             flair: Some("PSA"),
-            title: "PSA: the espresso machine on floor 3 is FIXED",
-            body: "Facilities replaced the grinder this morning. It now makes coffee instead of \
+            title: Cow::Borrowed("PSA: the espresso machine on floor 3 is FIXED"),
+            body: Cow::Borrowed(
+                "Facilities replaced the grinder this morning. It now makes coffee instead of \
                    angry grinding noises. Please stop putting oat milk in the regular milk pitcher.",
+            ),
             comment_count: 100,
             comments: vec![
                 c(
@@ -265,10 +307,14 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 5,
             score: 2_410,
             flair: Some("Official"),
-            title: "Hackathon 2026 is happening October 22-24 — registration is open",
-            body: "Form a team of up to five people and build anything. Demos will be on Friday \
+            title: Cow::Borrowed(
+                "Hackathon 2026 is happening October 22-24 — registration is open",
+            ),
+            body: Cow::Borrowed(
+                "Form a team of up to five people and build anything. Demos will be on Friday \
                    afternoon, and there will be prizes across six categories, including 'Most \
                    Likely To Actually Ship'. Food will be provided all three days.",
+            ),
             comment_count: 545,
             comments: vec![
                 c(
@@ -301,10 +347,12 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 7,
             score: 634,
             flair: Some("Discussion"),
-            title: "What's your best trick for not going stir-crazy working remote?",
-            body: "I've been fully remote for two years. Lately the days blur together. I've \
+            title: Cow::Borrowed("What's your best trick for not going stir-crazy working remote?"),
+            body: Cow::Borrowed(
+                "I've been fully remote for two years. Lately the days blur together. I've \
                    tried standing desks, pomodoro, and talking to my plants. What actually works \
                    for you?",
+            ),
             comment_count: 215,
             comments: vec![
                 c(
@@ -342,9 +390,11 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 2,
             score: 3_120,
             flair: Some("Pics"),
-            title: "Biscuit got his own visitor badge today",
-            body: "Security printed him a badge because he 'kept tailgating'. He is very proud. \
+            title: Cow::Borrowed("Biscuit got his own visitor badge today"),
+            body: Cow::Borrowed(
+                "Security printed him a badge because he 'kept tailgating'. He is very proud. \
                    Photo is in the comments (he is wearing it upside down).",
+            ),
             comment_count: 406,
             comments: vec![
                 c("doglover99", 980, 2, "BISCUIT. EMPLOYEE OF THE MONTH."),
@@ -369,10 +419,14 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 9,
             score: 1_877,
             flair: Some("Rant"),
-            title: "Got paged at 3:12am because a dashboard had a typo in its alert threshold",
-            body: "The threshold was 0.5 instead of 50. It has been firing in a channel nobody \
+            title: Cow::Borrowed(
+                "Got paged at 3:12am because a dashboard had a typo in its alert threshold",
+            ),
+            body: Cow::Borrowed(
+                "The threshold was 0.5 instead of 50. It has been firing in a channel nobody \
                    reads for eight months. Last night someone 'fixed' the routing. I am typing \
                    this from the floor.",
+            ),
             comment_count: 305,
             comments: vec![
                 c(
@@ -397,10 +451,12 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 4,
             score: 512,
             flair: Some("Review"),
-            title: "Ranking every cafe pizza from this week (it's not close)",
-            body: "1. Tuesday's mushroom truffle. Transcendent.\n2. Monday's margherita. \
+            title: Cow::Borrowed("Ranking every cafe pizza from this week (it's not close)"),
+            body: Cow::Borrowed(
+                "1. Tuesday's mushroom truffle. Transcendent.\n2. Monday's margherita. \
                    Classic, reliable.\n3. Thursday's pineapple jalapeño. Divisive but brave.\n4. \
                    Wednesday's 'breakfast pizza'. We do not speak of Wednesday.",
+            ),
             comment_count: 154,
             comments: vec![
                 c(
@@ -430,9 +486,13 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 11,
             score: 298,
             flair: Some("Looking for team"),
-            title: "LF 2 people for a hackathon project: a TUI that makes Workplace look like Reddit",
-            body: "Hear me out. Vote arrows. Sort by Hot. Threaded comments. All in your \
+            title: Cow::Borrowed(
+                "LF 2 people for a hackathon project: a TUI that makes Workplace look like Reddit",
+            ),
+            body: Cow::Borrowed(
+                "Hear me out. Vote arrows. Sort by Hot. Threaded comments. All in your \
                    terminal. Need someone who knows ratatui and someone who can write fake posts.",
+            ),
             comment_count: 42,
             comments: vec![
                 c(
@@ -451,9 +511,13 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 14,
             score: 921,
             flair: Some("Discussion"),
-            title: "Unpopular opinion: most of our microservices should be one service",
-            body: "We have 14 services that all call each other synchronously, share a database, \
+            title: Cow::Borrowed(
+                "Unpopular opinion: most of our microservices should be one service",
+            ),
+            body: Cow::Borrowed(
+                "We have 14 services that all call each other synchronously, share a database, \
                    and deploy together. That's a monolith with extra network hops. Change my mind.",
+            ),
             comment_count: 393,
             comments: vec![
                 c(
@@ -483,9 +547,11 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 20,
             score: 433,
             flair: Some("Rant"),
-            title: "Who keeps setting the 4th floor thermostat to 64°F",
-            body: "I've started bringing a blanket. Then a second blanket. I'm now considering a \
+            title: Cow::Borrowed("Who keeps setting the 4th floor thermostat to 64°F"),
+            body: Cow::Borrowed(
+                "I've started bringing a blanket. Then a second blanket. I'm now considering a \
                    small personal sauna. Please, whoever you are, we can talk about this.",
+            ),
             comment_count: 122,
             comments: vec![
                 c(
@@ -504,10 +570,14 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 30,
             score: 1_402,
             flair: Some("Story"),
-            title: "My cat joined a 200-person all-hands by walking across my keyboard and unmuting me",
-            body: "She then sat on the keyboard, which apparently triggered a hand raise. The \
+            title: Cow::Borrowed(
+                "My cat joined a 200-person all-hands by walking across my keyboard and unmuting me",
+            ),
+            body: Cow::Borrowed(
+                "She then sat on the keyboard, which apparently triggered a hand raise. The \
                    host called on me. I had to explain. The cat has now been asked back for next \
                    month.",
+            ),
             comment_count: 262,
             comments: vec![
                 c(
@@ -526,10 +596,12 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 26,
             score: 1_105,
             flair: Some("Official"),
-            title: "New building opens Monday: here's everything you need to know",
-            body: "Badge access goes live at 7am. The cafe on level 2 opens at 8. Parking is in \
+            title: Cow::Borrowed("New building opens Monday: here's everything you need to know"),
+            body: Cow::Borrowed(
+                "Badge access goes live at 7am. The cafe on level 2 opens at 8. Parking is in \
                    garage C. There is a slide between floors 3 and 2. Yes, really. No, you may not \
                    bring a skateboard.",
+            ),
             comment_count: 332,
             comments: vec![
                 c(
@@ -548,9 +620,11 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 6,
             score: 388,
             flair: Some("Help"),
-            title: "First oncall shift starts tomorrow. Any advice?",
-            body: "I've read the runbook three times. I've set up alerts on my phone. I've \
+            title: Cow::Borrowed("First oncall shift starts tomorrow. Any advice?"),
+            body: Cow::Borrowed(
+                "I've read the runbook three times. I've set up alerts on my phone. I've \
                    stocked up on snacks. What else should I know?",
+            ),
             comment_count: 113,
             comments: vec![
                 c(
@@ -580,10 +654,14 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 40,
             score: 744,
             flair: Some("Demo"),
-            title: "Our team built a bot that writes your status update from your calendar",
-            body: "It looks at your meetings for the week and writes 'drove alignment across \
+            title: Cow::Borrowed(
+                "Our team built a bot that writes your status update from your calendar",
+            ),
+            body: Cow::Borrowed(
+                "It looks at your meetings for the week and writes 'drove alignment across \
                    stakeholders' for each one. Accuracy: concerning. Judges' reaction: nervous \
                    laughter.",
+            ),
             comment_count: 151,
             comments: vec![c(
                 "quiet_pm",
@@ -598,9 +676,13 @@ pub(crate) fn posts() -> Vec<Post> {
             author: "salad_stan",
             hours_ago: 16,
             score: 267,
-            title: "The salad bar added a 'build your own grain bowl' station and I've lost all \
+            title: Cow::Borrowed(
+                "The salad bar added a 'build your own grain bowl' station and I've lost all \
                     self-control",
-            body: "Day 4 of eating a bowl that is 70% toppings. Send help (and more feta).",
+            ),
+            body: Cow::Borrowed(
+                "Day 4 of eating a bowl that is 70% toppings. Send help (and more feta).",
+            ),
             comment_count: 61,
             comments: vec![c(
                 "chef_critic",
@@ -616,8 +698,10 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 18,
             score: 1_990,
             flair: Some("Pics"),
-            title: "Waffles attended his first sprint planning and estimated everything as 'treat'",
-            body: "Honestly more accurate than our usual estimates.",
+            title: Cow::Borrowed(
+                "Waffles attended his first sprint planning and estimated everything as 'treat'",
+            ),
+            body: Cow::Borrowed("Honestly more accurate than our usual estimates."),
             comment_count: 211,
             comments: vec![c(
                 "scrum_master_jo",
@@ -633,9 +717,11 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 2,
             score: 156,
             flair: Some("Question"),
-            title: "Is it normal to feel lost during the first month?",
-            body: "Everyone uses acronyms I don't know and the codebase is enormous. My mentor is \
+            title: Cow::Borrowed("Is it normal to feel lost during the first month?"),
+            body: Cow::Borrowed(
+                "Everyone uses acronyms I don't know and the codebase is enormous. My mentor is \
                    great but I don't want to bother them with every little question.",
+            ),
             comment_count: 73,
             comments: vec![
                 c(
@@ -666,9 +752,13 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 50,
             score: 678,
             flair: Some("Meme"),
-            title: "Every meeting room booked from 9 to 5 and every one of them is empty",
-            body: "I've walked the whole floor. Room 'Pluto' has had a recurring reservation \
+            title: Cow::Borrowed(
+                "Every meeting room booked from 9 to 5 and every one of them is empty",
+            ),
+            body: Cow::Borrowed(
+                "I've walked the whole floor. Room 'Pluto' has had a recurring reservation \
                    since 2019 for a meeting called 'sync'. Nobody has ever been seen inside.",
+            ),
             comment_count: 181,
             comments: vec![c(
                 "ghost_meeting",
@@ -684,8 +774,12 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 1,
             score: 92,
             flair: Some("Discussion"),
-            title: "To everyone scheduling 8am Pacific meetings: some of us are in Sydney",
-            body: "That's 2am here. I love you all, but please check the time zone helper.",
+            title: Cow::Borrowed(
+                "To everyone scheduling 8am Pacific meetings: some of us are in Sydney",
+            ),
+            body: Cow::Borrowed(
+                "That's 2am here. I love you all, but please check the time zone helper.",
+            ),
             comment_count: 19,
             comments: vec![c(
                 "mia_s",
@@ -701,9 +795,11 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 60,
             score: 845,
             flair: Some("Official"),
-            title: "Open enrollment starts next week — here's what's new",
-            body: "Highlights: expanded mental health coverage, a new fertility benefit, and an \
+            title: Cow::Borrowed("Open enrollment starts next week — here's what's new"),
+            body: Cow::Borrowed(
+                "Highlights: expanded mental health coverage, a new fertility benefit, and an \
                    increased wellness stipend. Info sessions on Tuesday and Thursday.",
+            ),
             comment_count: 91,
             comments: vec![c(
                 "ben_t",
@@ -718,9 +814,13 @@ pub(crate) fn posts() -> Vec<Post> {
             author: "sleepless_sid",
             hours_ago: 3,
             score: 201,
-            title: "It is 4am. Our demo is in 6 hours. The code works but only if you don't look \
+            title: Cow::Borrowed(
+                "It is 4am. Our demo is in 6 hours. The code works but only if you don't look \
                     at it",
-            body: "If anyone on floor 5 has a spare phone charger and some dignity, please come by.",
+            ),
+            body: Cow::Borrowed(
+                "If anyone on floor 5 has a spare phone charger and some dignity, please come by.",
+            ),
             comment_count: 31,
             comments: vec![c(
                 "terminal_tess",
@@ -736,9 +836,13 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 70,
             score: 1_210,
             flair: Some("Story"),
-            title: "Postmortem of the week: the outage was caused by a leap second in a test fixture",
-            body: "The fixture had a hard-coded date in 2016. It only failed on a specific day of \
+            title: Cow::Borrowed(
+                "Postmortem of the week: the outage was caused by a leap second in a test fixture",
+            ),
+            body: Cow::Borrowed(
+                "The fixture had a hard-coded date in 2016. It only failed on a specific day of \
                    the year in a specific time zone. Root cause: time is a social construct.",
+            ),
             comment_count: 201,
             comments: vec![c(
                 "oncall_vet",
@@ -754,8 +858,10 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 8,
             score: 1_034,
             flair: Some("PSA"),
-            title: "The boba cart is back on Thursdays",
-            body: "They've added brown sugar oat milk. Line forms at 2:00pm. Arrive early.",
+            title: Cow::Borrowed("The boba cart is back on Thursdays"),
+            body: Cow::Borrowed(
+                "They've added brown sugar oat milk. Line forms at 2:00pm. Arrive early.",
+            ),
             comment_count: 91,
             comments: vec![c(
                 "night_shift",
@@ -771,9 +877,13 @@ pub(crate) fn posts() -> Vec<Post> {
             hours_ago: 22,
             score: 512,
             flair: Some("Rant"),
-            title: "This test has failed 1 in 300 runs for two years and today I found out why",
-            body: "It sorted a HashMap's keys by insertion order. It passed whenever the hash \
+            title: Cow::Borrowed(
+                "This test has failed 1 in 300 runs for two years and today I found out why",
+            ),
+            body: Cow::Borrowed(
+                "It sorted a HashMap's keys by insertion order. It passed whenever the hash \
                    seed was in our favor. Two years. Two. Years.",
+            ),
             comment_count: 101,
             comments: vec![c(
                 "dana_k",

@@ -19,6 +19,10 @@ fix whichever one is wrong. Don't let them drift apart.
   commenting on a post and replying to any comment (yours included), saving
   posts and listing them in a Saved feed, and hiding posts, which then show up
   only in a Hidden feed where they can be unhidden.
+- Like Reddit's "Create Post" button, `C` or a click on the sidebar's
+  button opens a form where you pick a group, type a title and an optional
+  body, and post; you land on your new post, which is then an ordinary post
+  for the rest of the session (see Create a post).
 - Like a browser's find on Reddit's post page, `/` in the post view finds a
   phrase in the comments: it jumps to each comment that mentions it, even
   one hidden under a collapsed reply, and highlights every occurrence (see
@@ -52,6 +56,13 @@ fix whichever one is wrong. Don't let them drift apart.
   starts with the seed tree, and nothing about them (their text, your upvote
   on them, any vote you cast on them, the higher comment count) reaches the
   state file. Editing or deleting a comment isn't supported either.
+- Keeping the posts you write, for the same reason. Every run starts with
+  the seed posts, and nothing about yours (their key, your upvote on them,
+  any vote you cast on them, their save, hide or read state, the comments on
+  them and the votes on those) reaches the state file. What marks them is
+  `Post::mine`, as `Comment::mine` marks your comments, not the author's
+  name (see Persistence). Editing or deleting a post, flair, links and
+  images aren't supported either.
 
 ## Build & run
 
@@ -133,7 +144,8 @@ with an orange title, which a capture doesn't show:
 ```
 
 **No emoji, on purpose.** Every glyph is a single-width character:
-`◉ ⌕ ✦ ⌂ ↗ ◎ ● ○ ▲ ▼ ▤ ☆ ★ ⊘ ··· ✔ ▦ ≡ ↓ ↑` (`↓ ↑` only in the help).
+`◉ ⌕ ✦ ⌂ ↗ ◎ ● ○ ▲ ▼ ▤ ☆ ★ ⊘ ··· ✔ ▦ ≡ ↓ ↑` (`↓ ↑` only in the help and
+the Create a post form: its footer set and its group row, see below).
 Emoji such as 🔥 or 💬 render two cells
 wide in most terminals, and widely in tmux, which breaks the alignment of the
 bordered cards. Don't add them. Check new symbols too: `☰` (the trigram,
@@ -143,7 +155,11 @@ while tmux 3.7 draws it in one, and the label came out with a gap. A test
 checks that `▦` and `≡` are one cell each in ratatui and appear nowhere else
 on screen. Another checks every char of the help table and the footer hint
 sets the same way, `↓` and `↑` included (tmux 3.7 draws them in one cell
-too).
+too). That check is why the form could use them: `↓`/`↑` are the very keys
+that change its group, the help already names them so, and spelling them
+`up/down` would have been longer and named the same keys differently in the
+footer and in the help. The form adds no other glyph (its cursor is the
+search box's `▏`, and a test checks its labels one cell per char too).
 
 The screen is a header (3 rows), a body, and a footer (1 row).
 
@@ -171,7 +187,11 @@ The screen is a header (3 rows), a body, and a footer (1 row).
     online counts, and a Joined/Join button showing the current membership.
     The button isn't clickable: `J` is what toggles it.
   - In Home, Popular, All, Saved and Hidden, it is titled with the feed name
-    and shows a generic blurb with a decorative "Create Post" button.
+    and shows a generic blurb with a "Create Post" button. A left click on
+    it, exactly its 13 drawn cells (` Create Post ` on orange), opens the
+    Create a post form like `C` (see Create a post). The button is drawn on
+    its own, at the cells a centered line would take, so the cells recorded
+    are the cells drawn; the box looks as it always did.
   - Below that are "Trending today" (the 4 posts with the most comments,
     across all posts regardless of feed, except hidden ones: hiding a trending
     post lets the 5th take its place) and "Popular groups" (top 5 by members).
@@ -179,11 +199,13 @@ The screen is a header (3 rows), a body, and a footer (1 row).
     that doesn't fit whole is skipped rather than squeezed, so About always
     keeps its button. At 24 rows, Popular groups disappears first. Only
     About is drawn when there isn't room for it, and it is clipped at the
-    bottom.
+    bottom. A clipped About box whose button row is cut off records no
+    Create Post region: at 110 columns the button is drawn, and clickable,
+    from 12 rows.
 - **Footer:** key hints, which change with the mode. There are separate sets
   for the feed, the feed with a kept search, search mode, the post view with
   and without a focused comment, the post view with a find active, the
-  composer, the find bar and the help overlay. They are
+  composer, the find bar, the Create a post form and the help overlay. They are
   constants next to `render_footer` (`FEED_HINTS`, `GROUP_HINTS`, ...),
   picked by `hints`. The plain feed set is `a/z vote`, `1-4 sort`, `[/] feed`,
   `/ search`, `s save`, `h hide`, `? help`, `q quit` (72 columns, counting
@@ -209,6 +231,11 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   - `m mark` (read / unread). It came after all of the above, with the group
     set already at the limit, so it is in neither set (nor in the post view
     set, also at 80); opening a post marks it read anyway, and `?` lists `m`.
+  - `C create`. It came last, with the group set at exactly 80 columns, so
+    it is in neither feed set. The sidebar's "Create Post" button names the
+    action and opens the form on a click, wherever the sidebar is drawn
+    (100 columns and up), and `?` lists `C`. On a group feed, whose About
+    box has the Join button instead, `C` and the help are the way in.
 
   The feed set with a kept search is unchanged and still lists `enter open`:
   `j/k move`, `enter open`, `/ edit search`, `esc clear search`, `q quit`.
@@ -244,8 +271,12 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   find bar's set is `type find`, `enter keep`, `esc cancel`. The composer's
   set is `type reply`, `enter post`,
   `esc cancel` when replying to a comment, and `type comment`, `enter post`,
-  `esc cancel` when commenting on the post. Neither the composer's nor the
-  find bar's set has `? help`, since both type `?` like any other printable
+  `esc cancel` when commenting on the post. The Create a post form's set is
+  `↓/↑ group`, `tab title/body`, `enter post`, `esc cancel` (51 columns):
+  every key the form has but typing and Backspace, since none of them can be
+  guessed and they all fit. It uses `↓/↑` because those are the keys (see
+  the glyph rule). Neither the composer's, the find bar's nor the form's set
+  has `? help`, since all three type `?` like any other printable
   key. While the help is open
   the footer shows `j/k scroll`, `g/G top/bottom`, `?/esc close` (42
   columns, so `close` still shows at 50; the help itself lists `PgDn`, `PgUp`
@@ -282,7 +313,11 @@ preview rows, and 1 action row. Here is what goes on each row:
   row, wrapping and `card_height` are the same, and the selected card keeps
   its orange border and highlighted vote column, read or not.
 - **Preview:** the body with newlines flattened, wrapped, and cut to two rows
-  with `…`.
+  with `…`. A post with no body (or only whitespace) has no preview rows,
+  rather than one blank row: its card is 5 rows high (the borders, the meta
+  row, a one-row title and the action row), just enough for the vote
+  column's 3 rows, so `▼` sits beside the action row. Every seed post has a
+  body, so this only shows on posts you write.
 - **Action row:** `▤ N Comments   ↗ Share   ☆ Save   ···`. Save becomes an
   orange `★ Saved`.
 - **Search highlighting:** every occurrence of a free-text search term (see
@@ -389,7 +424,9 @@ as on Reddit's post page. Opening it marks the post read (see Read posts);
 the post view itself looks the same, read or not. It shows:
 
 - the meta row, the full title, the full body (newlines kept), and an action
-  row with the votes,
+  row with the votes. A post with no body (one of yours can have none) has
+  no body rows: one blank row separates the title from the action row, as
+  it separates the title from a body,
 - a rule and "Sort by: Best ▾" (decorative),
 - the comment tree, in pre-order (a comment, then its replies, then its next
   sibling). Each reply level adds a `│ ` guide. Each comment shows its
@@ -523,8 +560,9 @@ and only by it.
 ### Find in comments (`/`)
 
 `/` in the post view, with or without a focused comment, opens the find bar.
-`/` in the feed is still feed search, and `/` in search mode, the composer
-and the find bar is typed like any other printable key.
+`/` in the feed is still feed search, and `/` in search mode, the composer,
+the find bar and the Create a post form is typed like any other printable
+key.
 
 **The bar** is a bordered box (orange, like the composer) docked at the
 bottom of the post column, across its full width, one text row high (3 with
@@ -623,13 +661,123 @@ The renderer clamps the scroll position to the content height (after any
 collapse) and writes it back into `Mode::Post { scroll }`. So `G` followed by
 `k` moves right away, instead of first counting down from `u16::MAX`.
 
+### Create a post (`C`)
+
+`C` (capital) in the feed, or a left click on the sidebar's "Create Post"
+button, opens the form. It works in every feed (an empty one included), in
+both views, with or without a kept search. On a group feed the About box has
+the Join button instead, which stays unclickable, so there `C` is the only
+way in. `C` does nothing in the post view; in search mode, the composer and
+the find bar it is typed, and with the help open it is swallowed like every
+other key. Captured from a 110×24 render after `C`, `↓` twice and some
+typing:
+
+```
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ◉  workit     ⌕ Search Home                                                           ● u/you  ✦ 1.3k karma│
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭────────────────────╮╭ Create a post ───────────────────────────────────────╮╭ Home ────────────────────────╮
+│ ⌂ Home             ││ Post to w/OfficeLife                      ↓/↑ change ││ Your personal workit         │
+│ ↗ Popular          │╰──────────────────────────────────────────────────────╯│ frontpage. Come here to      │
+│ ◎ All              │╭ Title ───────────────────────────────────────────────╮│ check in with your favorite  │
+│ ☆ Saved            ││ The new building's rooftop garden is open            ││ groups.                      │
+│ ⊘ Hidden           ││                                                      ││                              │
+│                    │╰────────────────────────────────────────────── 41/300 ╯│          Create Post         │
+│ GROUPS             │╭ Body (optional) ─────────────────────────────────────╮╰──────────────────────────────╯
+│ ● w/Engineering    ││ Benches, tomatoes and a view of the bay. Bring your  │╭ Trending today ──────────────╮
+│ ● w/RemoteWork     ││ own lunch and leave the tomatoes alone.▏             ││ Hackathon 2026 is happening… │
+│ ● w/OfficeLife     ││                                                      ││ w/Announcements · 545 comme… │
+│ ● w/Hackathon      ││                                                      ││ Biscuit got his own visitor… │
+│ ○ w/Announcements  ││                                                      ││ w/DogsOfTheOffice · 406 com… │
+│ ● w/Foodies        ││                                                      ││ Unpopular opinion: most of … │
+│ ○ w/DogsOfTheOffice││                                                      ││ w/Engineering · 393 comments │
+│ ● w/OncallSurvivors││                                                      ││ New building opens Monday: … │
+│                    ││                                                      ││ w/Announcements · 332 comme… │
+│                    ││                                                      │╰──────────────────────────────╯
+│                    ││                                                      │
+╰────────────────────╯╰───────────────────────────────────────────── 91/2000 ╯
+ ↓/↑ group  tab title/body  enter post  esc cancel
+```
+
+**The form** (`render_create` in `ui.rs`) replaces the feed column, the
+sort-tab box and the cards or rows, while it is open. The header, nav and
+sidebar (its button included) are drawn exactly as in the feed, and the
+footer shows the form's set. From the top:
+
+- a box titled ` Create a post ` with `Post to w/<group>`, and `↓/↑ change`
+  right-aligned when it fits with two blank columns to spare. The group
+  starts as the current group in a group feed, and elsewhere as the first
+  joined group in seed order, or the first group when none is joined. `↓`
+  and `↑` move to the next and previous group in seed order, wrapping,
+  joined or not.
+- the **Title** field, a bordered box titled ` Title `, 2 text rows
+  (`FORM_TITLE_ROWS`) high, with `n/300` right-aligned on its bottom border.
+- the **Body** field, ` Body (optional) `, taking the rest of the column,
+  with `n/2000`.
+
+The counters count chars, not bytes. The focused field (Title when the form
+opens) has an orange border and the search box's orange `▏` cursor after its
+last char; the other has the grey border and no cursor. Each field is
+word-wrapped like the composer's draft (`typed_lines`, which the composer
+now uses too, over `draft_rows`), and shows its last rows when it is taller
+than its box, so the cursor stays visible. At 80×24 and 110×24 the body has
+11 text rows. The boxes stack from the top and are clipped by the column,
+never squeezed: on a short terminal the body goes first, then the title. It
+never panics, down to 1×1.
+
+**Typing** works as in the composer (see Key bindings), into the focused
+field: every printable key, unmodified or with Shift, is typed, and none of
+them acts; any other Ctrl or Alt chord does nothing, and Ctrl-C quits; a
+field at its limit (`MAX_TITLE_CHARS` = 300, `MAX_BODY_CHARS` = 2000, in
+`data.rs`) ignores further printable keys. Backspace deletes one char from
+the focused field and does nothing on an empty one (it never moves to the
+other field). `Tab` and `BackTab` (Shift-Tab) move the focus between Title
+and Body. There are no newlines in either field. The mouse is ignored, as in
+the composer.
+
+**Esc** discards both fields and the group choice and returns to the feed
+exactly as it was: the form never touches the feed, sort, view, kept search,
+`view`, `selected` or `offset`, and the renderer doesn't draw the feed while
+it is open, so it doesn't move `offset` either. The next `C` starts empty.
+
+**Posting.** `Enter`, in either field, posts when the title has
+non-whitespace text, and does nothing otherwise (an empty body is fine).
+Title and body are trimmed at both ends, like a comment's draft. The post is
+`Post::yours`: by `u/you`, `just now` (`hours_ago` 0), in the chosen group,
+with no flair, already upvoted by you (score 1, `vote` `Up`), 0 comments, not
+saved or hidden, read (you wrote it), and `mine`. Then:
+
+- it is appended to the end of `posts`, so no other post's index changes;
+- the app switches to the post's group feed, sorted by New, with any kept
+  search cleared, and rebuilds the feed. Your post is first: no seed post is
+  0 hours old, and New puts the later of two of yours first (see Sorts);
+- it is selected and opened in the post view (`open_post`, so the thread
+  and the find start fresh), with the toast `Post created`. `Esc`, `q` or
+  `Backspace` from there lands on that group feed with your post selected
+  at the top. The Card or Compact view is kept.
+
+**Your post is an ordinary post** for the rest of the session. You can vote
+on it, save, hide and unhide it, `m` it, comment on it and reply to those
+comments, and find in its comments. Search matches its title, body, author
+(`u/you`) and group like any other post, and every feed and sort treats it
+by the usual rules: Home lists it only while its group is joined, Popular
+only at a score of 500 or more, and Rising does, as it is 0 hours old. Its
+card and compact row are drawn like any other (`u/you · just now`, no flair
+tag), its title muted as a read post's is. One with no body has no preview
+rows: its card is the meta row, the title and the action row, and the post
+view leaves its body rows out too (see Post cards).
+Several posts in one session all
+work, two with the same title in the same group included: they are told
+apart by index, like every post. None of them is ever saved (see
+Persistence).
+
 ### Help overlay (`?`)
 
 `?` in the feed (either view, any feed, an empty one and one with a kept
 search included) or in the post view (focused or not, with a find active or
 not) opens a box titled `Keys` over the body. In search mode `?` is typed
-into the query like any other printable key, and so it is in the composer
-and the find bar. Captured from the real binary in a 110×24 tmux pane,
+into the query like any other printable key, and so it is in the composer,
+the find bar and the Create a post form. Captured from the real binary in a 110×24 tmux pane,
 right after `?` on the frontpage:
 
 ```
@@ -648,29 +796,33 @@ right after `?` on the frontpage:
 │ ● w/RemoteWork     │   J              join / leave the group, on a group feed        │n 2026 is happening… │
 │ ● w/OfficeLife     │   v              switch between the Card and Compact views      │cements · 545 comme… │
 │ ● w/Hackathon      │   c              copy the post's link                           │got his own visitor… │
-│ ○ w/Announcements  │   enter          open the post                                  │TheOffice · 406 com… │
-│ ● w/Foodies        │   1-4            sort by Hot, New, Top, Rising                  │r opinion: most of … │
-│ ○ w/DogsOfTheOffice│   Tab            next sort                                      │ering · 393 comments │
-│ ● w/OncallSurvivors│   [/]            previous / next feed                           │ding opens Monday: … │
-│                    │   /              search, editing a kept search                  │cements · 332 comme… │
-│                    │   esc            clear a kept search                            │─────────────────────╯
-│                    │   ?              this help                                      │
-╰────────────────────╰───────────────────────────────────────────────────── 1-18 of 80 ╯
+│ ○ w/Announcements  │   C              create a post                                  │TheOffice · 406 com… │
+│ ● w/Foodies        │   enter          open the post                                  │r opinion: most of … │
+│ ○ w/DogsOfTheOffice│   1-4            sort by Hot, New, Top, Rising                  │ering · 393 comments │
+│ ● w/OncallSurvivors│   Tab            next sort                                      │ding opens Monday: … │
+│                    │   [/]            previous / next feed                           │cements · 332 comme… │
+│                    │   /              search, editing a kept search                  │─────────────────────╯
+│                    │   esc            clear a kept search                            │
+╰────────────────────╰───────────────────────────────────────────────────── 1-18 of 90 ╯
  j/k scroll  g/G top/bottom  ?/esc close
 ```
 
-- **One table.** Everything in the box comes from `HELP` in `ui.rs`: eight
-  sections (Feed, Post view, Search mode, Composer, Find in comments, Mouse,
-  This help, Anywhere for Ctrl-C), each a list of rows, each row its keys (shown joined by `, `) and
+- **One table.** Everything in the box comes from `HELP` in `ui.rs`: nine
+  sections (Feed, Post view, Search mode, Composer, Find in comments, Create
+  a post, Mouse, This help, Anywhere for Ctrl-C), each a list of rows, each row its keys (shown joined by `, `) and
   what they do. It mirrors "Key bindings" and "Mouse" below, so change them
   together. A test fails if a key of any footer hint set is missing from its
   mode's section, so the footer can't name a key the help doesn't explain.
   The Feed and Post view sections list `m`, and Search mode lists the
-  `is:read/unread` filter under `w/ u/ flair:`.
+  `is:read/unread` filter under `w/ u/ flair:`. Feed lists `C` (`create a
+  post`), Mouse lists `click Create` (the sidebar's button), and Create a
+  post lists `type`, `↓/↑`, `Tab, Shift-Tab`, `Backspace`, `enter` and
+  `esc`. The new rows are no wider than the old widest, so the box is still
+  67 columns.
 - **Order.** The section for the mode it was opened from comes first (Feed
   or Post view), then the others in table order. It never opens from search
-  mode, the composer or the find bar, which type `?` like any other
-  printable key. A blank line separates
+  mode, the composer, the find bar or the Create a post form, which type `?`
+  like any other printable key. A blank line separates
   sections. Headings are white and bold, keys orange and bold, as in the
   footer. Each section's key column is as wide as its longest keys.
 - **Layout.** The box is centered over the body, whatever the mode drew
@@ -687,8 +839,8 @@ right after `?` on the frontpage:
   it to the content height and writes it back on every frame, as in the post
   view, so `G` then `k` moves at once, and after a resize the scroll fits the
   new box: never past the last line, and none at all when everything fits. When there is more than fits, the bottom border
-  shows the lines in view, `1-18 of 80` at 80×24. The 80 lines fit whole
-  from 86 rows.
+  shows the lines in view, `1-18 of 90` at 80×24. The 90 lines fit whole
+  from 96 rows.
 - **Modal.** The help sits on top of the mode and leaves it alone. Closing
   it returns to exactly the screen it was opened from: mode, feed, sort,
   kept search, selection, `offset`, view, post scroll, focus and collapse.
@@ -715,10 +867,11 @@ struct Group   { name, description, members, online, joined: bool }
 struct Comment { author: &'static str, body: Cow<'static, str>, score,
                  hours_ago, replies: Vec<Comment>, vote: Vote,
                  mine: bool }
-struct Post    { group: usize, author, title, body, flair: Option<&str>,
-                 score, hours_ago, comment_count: u32,
+struct Post    { group: usize, author: &'static str,
+                 title: Cow<'static, str>, body: Cow<'static, str>,
+                 flair: Option<&str>, score, hours_ago, comment_count: u32,
                  comments: Vec<Comment>, vote: Vote, saved: bool,
-                 hidden: bool, read: bool }
+                 hidden: bool, read: bool, mine: bool }
 enum Vote { Up, None /* default */, Down }
 ```
 
@@ -730,8 +883,12 @@ enum Vote { Up, None /* default */, Down }
   well as to the tree, so the card shows the new total and the difference
   stays the same.
 - **Posts have no ID.** While running, they're identified by their index in
-  `App.posts`, which never changes after startup. Indices shift whenever the
-  seed changes, so the state file names a post by its content instead (see
+  `App.posts`. An index never changes once a post has it: the only change to
+  the list while running is a post you write, appended at the end, and
+  nothing is ever removed or reordered (feeds and sorts only reorder
+  `view`). So `view`, `selected`, the click regions and the post view's
+  "open post" stay valid across a post. Indices shift whenever the seed
+  changes, so the state file names a post by its content instead (see
   Persistence).
 - **Comments have no ID either.** The post view identifies a comment by its
   path (`CommentPath` in `app.rs`): its index among the top-level comments,
@@ -777,6 +934,24 @@ enum Vote { Up, None /* default */, Down }
   exactly like seed comments apart from persistence. `mine` marks them; it
   is what keeps them out of the state file, rather than the author's name,
   so a seed comment by someone called `you` is still saved.
+- **Post text.** `author` stays `&'static str`, as for comments: seed authors
+  are literals and yours is `YOU`. `title` and `body` are
+  `Cow<'static, str>`, for the same reasons as `Comment::body`: `Borrowed`
+  for the seed (`Cow::Borrowed("…")` in each literal), so the seed still
+  allocates nothing for its text, and `Owned` for a post typed at runtime,
+  so no text is leaked to fake a `'static` (no `Box::leak` or
+  `String::leak`). A `String` would copy every seed title and body at
+  startup for no gain, and a second post type (or a side table of your
+  text) would make every feed, search, render and persistence path handle
+  two kinds of post that behave the same. Code that reads them derefs
+  (`&post.title`); the tests' helpers take string literals and convert with
+  `.into()`. A post with no body has an empty `body`.
+- **`mine`** marks a post you wrote (`Post::yours(group, title, body)`:
+  `u/you`, `hours_ago` 0, no flair, `vote` `Up`, `score` 1, no comments,
+  read). Like `Comment::mine`, it is what keeps the post, and everything
+  under it, out of the state file, rather than the author's name, so a seed
+  post by someone called `you` is still saved. It changes nothing else
+  except New's tie-break (see Sorts).
 - **Comments are built with `c(…)`** (and `.with(replies)`), which sets
   `vote` to `Vote::None` and `mine` to false, and keeps the seed as readable
   as before. The tests use the same helpers. `Comment::yours(body)` builds
@@ -788,7 +963,8 @@ enum Vote { Up, None /* default */, Down }
   start unjoined, so their posts appear in Popular, All and their own group
   feed, but not in Home. `J` on a group's feed joins or leaves it.
 - **Posts:** 24, built as `Post { …, ..Default::default() }` literals. Every
-  name in the seed data is invented. None starts saved, hidden or read.
+  name in the seed data is invented. None starts saved, hidden, read or
+  `mine`. Yours are appended after them while running.
 - **`hidden`** decides which feeds list the post (see Feeds) and keeps it out
   of Trending today. Its score, votes, comments and save work as usual while
   it is hidden.
@@ -800,20 +976,21 @@ enum Vote { Up, None /* default */, Down }
 
 | Field | Meaning |
 |---|---|
-| `groups`, `posts` | seed data, with the state file applied by `main` before the first frame. `posts` is mutated in place by votes, saves, hides, reads (opening a post, `m`) and the comments you write (inserted into `comments`, and `comment_count` + 1), `groups[g].joined` by `J` |
+| `groups`, `posts` | seed data, with the state file applied by `main` before the first frame. `posts` is mutated in place by votes, saves, hides, reads (opening a post, `m`) and the comments you write (inserted into `comments`, and `comment_count` + 1), and grows by the posts you write (appended, so no index changes); `groups[g].joined` by `J` |
 | `view: Vec<usize>` | indices into `posts` after feed filter, search and sort. Changed only by a rebuild, except that `h` removes the card it takes out of the feed (see Selection behavior). Marking a post read or unread never changes it |
 | `selected` | index into `view` |
 | `offset` | first card (or compact row) drawn. Maintained by the renderer (see Scrolling) |
 | `density: Density` | `Card` (the default) or `Compact`. Toggled by `v` and the view switch, never by a rebuild, and not saved |
-| `sort: Sort` | `Hot`, `New`, `Top`, `Rising` |
-| `feed: Feed` | `Home`, `Popular`, `All`, `Saved`, `Hidden`, `Group(usize)` |
-| `mode: Mode` | `Feed`, `Search`, `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open; `scroll` is the shrunk viewport's, which a submit carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft`, the find in `find` |
-| `query: String` | search text, raw as typed. Kept after leaving search mode with Enter |
+| `sort: Sort` | `Hot`, `New`, `Top`, `Rising`. Set to `New` by posting |
+| `feed: Feed` | `Home`, `Popular`, `All`, `Saved`, `Hidden`, `Group(usize)`. Set to the post's group by posting |
+| `mode: Mode` | `Feed`, `Search`, `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open; `scroll` is the shrunk viewport's, which a submit carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to), `Create` (the Create a post form in place of the feed column; the feed underneath is left alone, so Esc returns to it as it was). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft`, the find in `find`, the form in `form` |
+| `query: String` | search text, raw as typed. Kept after leaving search mode with Enter. Cleared by posting |
 | `search: Query` | `query` parsed into free-text terms and filters (`groups`, `authors`, `flairs` and `states`, the `is:` values). Re-parsed on every rebuild of `view`, and used both to filter and to highlight |
 | `help: Option<Help>` | the `?` overlay: `None` when closed (at startup), else `Help { scroll: u16 }`. While it is open, keys and clicks go to it and `mode` is left as it was. `scroll` is clamped by the renderer. Not saved |
 | `hits: Option<Hits>` | where the most recent frame drew each clickable thing, written by the renderer on every frame. `None` until the first frame (see Mouse). A submit empties its regions |
 | `draft: String` | the composer's text, raw as typed, at most 500 chars. Emptied when the composer opens, on Esc and on a submit. Only used in `Mode::Compose`. What it answers is `thread.focus`, which can't change while the composer is open |
 | `find: Option<Find>` | find in comments: `None` with no find, else `Find { text, before }`, while the bar is open (`Mode::Find`) or the find is active (the post view, after Enter on a match). `text` is raw as typed, at most `MAX_FIND_CHARS` = 100 chars. `before` is the thread from when `/` opened the bar, for Esc, and empty once the bar closes. The matches and the current match aren't stored (see Find in comments). Cleared when a post is opened and when you go back to the feed. Not saved |
+| `form: PostForm` | the Create a post form: `group` (an index into `groups`), `title` and `body` (raw as typed, at most `MAX_TITLE_CHARS` = 300 and `MAX_BODY_CHARS` = 2000 chars) and `field: Field` (`Title`, the default, or `Body`), the focused one. Set afresh when the form opens (empty, on the starting group) and reset to the default on Esc and on a post. Only used in `Mode::Create`. Not saved |
 | `thread: Thread` | the open post's comment state: `focus: Option<CommentPath>`, `collapsed: HashSet<CommentPath>` (see Data model, and how a submit shifts both) and `reveal: bool` (set when `focus` moves by `n`/`p` or a submit, cleared by the renderer once it has scrolled). Reset to the default whenever a post is opened. Only read in the post view and the composer |
 | `status: Option<&'static str>` | toast text. Every toast in it is a fixed string. Cleared on the next key press, left click or wheel event |
 | `match_toast: Option<(usize, usize)>` | the `Match k of N` toast after `n`/`p` with a find active, kept apart so `status` stays a fixed string. Shown and cleared like `status`, which wins if both are set (they never are) |
@@ -845,13 +1022,18 @@ order, wrapping in both directions.
 - **Hot:** Reddit's formula, `signum(s)·log10(max(|s|, 1)) − hours_ago/12.5`.
   Reddit's 45000 s decay is 12.5 h. A score of 0 gives `signum` = 1.0 in Rust,
   but `log10(1)` = 0, so the term is still 0.
-- **New:** `hours_ago` ascending.
+- **New:** `hours_ago` ascending. Your posts (`mine`) come before any seed
+  post of the same age, and the later of two of yours before the earlier:
+  they were written after startup, and in that order. The key is
+  `(hours_ago, Reverse(mine.then_some(index)))`, so seed posts keep the
+  rule below.
 - **Top:** score descending.
 - **Rising:** drops posts 24h or older, then orders by
   `score / (hours_ago + 2)`. It filters as well as sorts, which is why it can
   empty a feed.
 
-All of these use Rust's stable sorts, so **tied posts keep their seed order**.
+All of these use Rust's stable sorts, so **tied posts keep their seed order**
+(apart from your posts under New, above).
 The unit tests rely on that for deterministic results.
 
 ### Search
@@ -910,7 +1092,13 @@ current feed and sort, and the view updates on every keystroke.
 
 - **Rebuilding resets to the top.** Every rebuild of `view` sets `selected`
   and `offset` back to 0. A rebuild happens on a feed change, a sort change,
-  each search keystroke, and clearing the search.
+  each search keystroke, clearing the search, and posting.
+- **Posting switches the feed.** Enter in the Create a post form appends
+  your post, then sets the feed to its group, the sort to New and clears a
+  kept search, and rebuilds. Then `selected` is set to your post's place in
+  `view` (always 0, see Sorts) and the post is opened. Going back lands on
+  that feed, at the top, with your post selected. Opening the form and
+  leaving it with Esc rebuild nothing: the feed is exactly as before.
 - **Votes and saves don't rebuild.** Voting changes the score by ±1, or ±2
   when flipping an existing vote, and pressing the same vote again clears it.
   `view` is not re-sorted afterwards, so the selected card doesn't jump away
@@ -970,7 +1158,7 @@ current feed and sort, and the view updates on every keystroke.
 ## Key bindings
 
 **Global:** Ctrl-C quits from any mode, including search, the composer, the
-find bar and with the help open. Like `q` in the feed, it saves the state file (see
+find bar, the Create a post form and with the help open. Like `q` in the feed, it saves the state file (see
 Persistence).
 
 | Key | Feed | Post view |
@@ -987,6 +1175,7 @@ Persistence).
 | `J` | join / leave the group (toast). Only on a group feed, with or without a kept search | — |
 | `v` | switch between the Card and Compact views (toast: `Compact view` / `Card view`). Works in every feed, an empty one included, and with a kept search | — |
 | `c` | "Link copied to clipboard!" toast | same, always for the post |
+| `C` | open the Create a post form (see Create a post). Works in every feed, an empty one included, in both views, with or without a kept search | — |
 | `r` | — | open the composer: a reply to the focused comment, or a top-level comment with none focused |
 | `Enter` | open post, marking it read (does nothing in an empty feed) | collapse / expand the focused comment (nothing with none focused) |
 | `1`-`4` / `Tab` | set / cycle sort | — |
@@ -1000,15 +1189,16 @@ Persistence).
 `—` means the key does nothing. In particular, `J` does nothing in the post
 view, even on a post from a group feed. Like sorting and switching feeds, it
 acts on the feed, so you go back to the feed to join or leave. `h` does
-nothing in the post view either: like `J`, hiding acts on the feed. `v`
-neither, and going back to the feed returns to the view you left, with the
+nothing in the post view either: like `J`, hiding acts on the feed. `C`
+neither: you go back to the feed to write a post, as on Reddit's frontpage.
+`v` neither, and going back to the feed returns to the view you left, with the
 same selection. The `···`
 on a card's action row stays decorative.
 
 **Search mode:**
 
 - Every printable key, including `q`, `j`, `J`, `h`, `m`, `v`, `n`, `p`, `r`,
-  `?`, `/` and digits, is typed into the query. Phrases and the `w/`, `u/`,
+  `C`, `?`, `/` and digits, is typed into the query. Phrases and the `w/`, `u/`,
   `flair:` and `is:` filters are described under Search.
 - Known limitation: modifiers are ignored here, so a Ctrl or Alt chord
   (Ctrl-W, Ctrl-U, Alt-x) is typed as its plain letter (`w`, `u`, `x`).
@@ -1031,7 +1221,7 @@ on a card's action row stays decorative.
 **Composer** (`r` or a `Reply` click in the post view):
 
 - Every printable key, including `q`, `j`, `k`, `r`, `n`, `p`, `a`, `z`,
-  `s`, `c`, `h`, `m`, `v`, `J`, `g`, `G`, `?`, `/`, space and digits, is typed into
+  `s`, `c`, `C`, `h`, `m`, `v`, `J`, `g`, `G`, `?`, `/`, space and digits, is typed into
   the draft, and none of them acts. Only unmodified or Shift-modified keys
   count: Shift is how capitals and symbols arrive. Any key with Ctrl, Alt or
   another modifier (Ctrl-W, Ctrl-U, Alt-x, Ctrl-Backspace, Alt-Enter) does
@@ -1051,7 +1241,7 @@ on a card's action row stays decorative.
 
 | Key | Find bar |
 |---|---|
-| any printable key (`n`, `p`, `q`, `j`, `r`, `m`, `?`, `/`, space, digits included), unmodified or with Shift | typed, up to 100 chars (chars, not bytes); the focus moves to the first match from where it was when the bar opened |
+| any printable key (`n`, `p`, `q`, `j`, `r`, `m`, `C`, `?`, `/`, space, digits included), unmodified or with Shift | typed, up to 100 chars (chars, not bytes); the focus moves to the first match from where it was when the bar opened |
 | `Backspace` | delete one char (nothing on empty text) |
 | `Enter` | close the bar; the find stays active on a match, and is dropped with blank text or no match |
 | `Esc` | cancel: no find, and the focus, collapsed set and scroll from before `/` |
@@ -1059,8 +1249,26 @@ on a card's action row stays decorative.
 | any other Ctrl or Alt chord, Tab, the arrows, anything else | nothing |
 
 `/` in each mode: in the feed it enters search mode; in search mode, the
-composer and the find bar it is typed; in the post view it opens the find
-bar (with an active find's text); with the help open it does nothing.
+composer, the find bar and the Create a post form it is typed; in the post
+view it opens the find bar (with an active find's text); with the help open
+it does nothing.
+
+**Create a post** (`C` or the sidebar's "Create Post" in the feed):
+
+| Key | Create a post |
+|---|---|
+| any printable key (`q`, `j`, `k`, `a`, `z`, `s`, `h`, `m`, `v`, `c`, `C`, `J`, `r`, `n`, `p`, `g`, `G`, `?`, `/`, `[`, `]`, space, digits included), unmodified or with Shift | typed into the focused field, up to 300 chars in Title and 2000 in Body (chars, not bytes); none of them acts. Control characters aren't typed |
+| `Tab`, `BackTab` (Shift-Tab) | move the focus between Title and Body |
+| `↓` / `↑` | next / previous group in seed order, wrapping, joined or not |
+| `Backspace` | delete one char from the focused field (nothing on an empty one; it never moves to the other field) |
+| `Enter` | post, when the title has non-whitespace text; otherwise nothing (see Create a post) |
+| `Esc` | discard both fields and the group, back to the feed exactly as it was |
+| Ctrl-C | quit, as from any mode |
+| any other Ctrl or Alt chord, the other arrows, anything else | nothing |
+
+`C` in each mode: in the feed it opens the form; in the post view it does
+nothing; in search mode, the composer, the find bar and the form it is
+typed; with the help open it does nothing.
 
 ## Mouse
 
@@ -1075,9 +1283,9 @@ below), and only those go to `App::on_mouse`.
 down). Releases, drags, moves, right and middle clicks and horizontal scrolls
 are ignored completely, so they don't even clear the toast. A left press or
 a wheel event clears the toast first, as a key press does, even when it
-lands on nothing. In search mode and while the composer or the find bar is
-open every mouse event is ignored, clicks and the wheel included, and so is any event before
-the first frame is drawn. `handles_mouse` is that rule, and
+lands on nothing. In search mode and while the composer, the find bar or the
+Create a post form is open every mouse event is ignored, clicks and the
+wheel included, and so is any event before the first frame is drawn. `handles_mouse` is that rule, and
 `on_mouse` checks it first, so an event it rejects changes no state.
 
 | Where | Feed | Post view |
@@ -1092,6 +1300,7 @@ the first frame is drawn. `handles_mouse` is that rule, and
 | the view switch (`▦ Card` / `≡ Compact`), where drawn | toggle the view, like `v` | not drawn |
 | a nav entry's row (`⊘ Hidden` included) | switch to that feed, as `[`/`]` would landing on it. A kept search stays. The current feed: nothing, so the view and selection stay | — |
 | the header search box | enter search mode, like `/` | — |
+| the sidebar's "Create Post" button (Home, Popular, All, Saved, Hidden), exactly its 13 drawn cells | open the Create a post form, like `C` | drawn, does nothing |
 | a comment's header row (`u/<author> · <age>`, `[+]` headers included), across the post box | not drawn | focus it. If it is already focused, collapse / expand it, like `Enter` |
 | a comment's `Reply` label, exactly its 5 cells | not drawn | focus that comment and open the composer for it, in one click, like `r`. On the focused comment it just opens the composer |
 | the wheel, anywhere | select the next / previous card or row, like `j` / `k` | scroll 3 lines, clamped like `j` / `k` |
@@ -1107,7 +1316,8 @@ horizontal scroll) are ignored here too, and cause no redraw.
 
 `—` means the click does nothing. So do the `GROUPS` heading, the blank nav
 row, every border outside a card, the logo, the user and karma, the sidebar
-(its Join button included) and the footer. In the post view only comment
+apart from "Create Post" (the group feeds' Join button included, which
+stays unclickable: `J` toggles it) and the footer. In the post view only comment
 headers and `Reply` labels are clickable: bodies, the rest of the action
 rows (the arrows, the blanks and `Share`, which stays decorative), the post
 itself, the nav and the search box do nothing. The nav isn't drawn below 70 columns, and then
@@ -1127,16 +1337,18 @@ drawing order, and `max_scroll`, the scroll clamp of what the wheel scrolls
 (the help while it is open, else the post view, 0 in the feed). `Target` is
 `Card(i)`, `Vote(i, Vote)` or `Save(i)` with `i` an index into `view` (a
 compact row records the same three), `Sort(Sort)`, `Density` (the view
-switch), `Feed(Feed)`, `Search`, `Comment(CommentPath)`, `Reply(CommentPath)`
-or `Help` (the help's box). A click takes the last region containing the cell,
+switch), `Feed(Feed)`, `Search`, `Comment(CommentPath)`, `Reply(CommentPath)`,
+`CreatePost` (the sidebar's button) or `Help` (the help's box). A click takes the last region containing the cell,
 so a card's arrows and Save label, and a compact row's arrows and star,
 recorded after the card or row, win over it.
 
 - Regions cover only what was drawn: nav rows only when the nav is drawn and
   only the rows that fit, a clipped card's visible part, arrows and Save
-  labels only when their row is drawn, and comment headers and `Reply`
+  labels only when their row is drawn, comment headers and `Reply`
   labels only inside the scrolled viewport (above the composer or the find
-  bar when one is open). Everything is clipped like the widgets, so a click
+  bar when one is open), and "Create Post" only when the sidebar is drawn
+  (100 columns and up), on a feed that draws it, and only when its row is
+  inside the About box (not cut off on a short terminal). Everything is clipped like the widgets, so a click
   follows the responsive layout, the feed offset and the post-view scroll.
 - The arrows are drawn one cell each, where a centered one-cell line goes,
   so the cell recorded is the cell drawn. The Save label's columns come from
@@ -1154,9 +1366,12 @@ recorded after the card or row, win over it.
   no `Reply`. The regions are also recorded while the composer is open, for
   the shorter viewport, though no click reaches them.
 - `on_mouse` decides what a target does from the mode: card, sort, view
-  switch, nav and search targets only act in the feed, `Comment` and
-  `Reply` only in the post view (a find active or not: it stays active),
-  and nothing in search mode, the composer or the find bar. It ignores a target that no longer applies, such as a card
+  switch, nav, search and `CreatePost` targets only act in the feed,
+  `Comment` and `Reply` only in the post view (a find active or not: it
+  stays active), and nothing in search mode, the composer, the find bar or
+  the form. `CreatePost` also does nothing on a group feed, where the
+  button isn't drawn: a region left from a frame before a feed change can't
+  open the form. It ignores a target that no longer applies, such as a card
   index past the end of `view` or a comment hidden under a collapsed
   ancestor, so a stale region can't break the focus invariants. A submit
   shifts paths (see Data model), so it drops the last frame's regions
@@ -1178,8 +1393,8 @@ tracking, so the terminal sends a steady stream of `Moved` events while the
 pointer moves. The event loop draws a frame only after an event that may
 have changed something: a key press, a mouse event `handles_mouse` accepts,
 or any non-mouse event (a resize, for one). `handles_mouse` rejects every
-mouse event in search mode, the composer and the find bar, so those cost no
-redraw either. A mouse event it rejects changes
+mouse event in search mode, the composer, the find bar and the Create a
+post form, so those cost no redraw either. A mouse event it rejects changes
 nothing, so the frame on screen, and the click regions recorded with it,
 are still current. Measured in a 110×24 tmux pane, 300 pointer moves and
 a click used to cost 302 full renders, and now cost 2 (startup and the
@@ -1191,27 +1406,36 @@ debug build at that size.
 Your vote on each post and on each comment, each post's `saved`, `hidden`
 and `read` flags and each group's `joined` flag are kept in a small text file
 between runs. Nothing else is: every run starts on Home, Hot, at the top,
-with no query, focus, collapse or toast, the help closed, and with the seed's
-comment tree.
+with no query, focus, collapse or toast, the help and the form closed, and
+with the seed's posts and comment trees.
 
-**Your comments are never saved.** The comments you write last for the
-session only (see Non-goals). `items`, the one list of what can be saved,
-skips every comment with `mine` set, and everything under one (which can
-only be yours, and whose key would contain your text anyway). From that:
+**Your posts and comments are never saved.** The posts and comments you
+write last for the session only (see Non-goals). `items`, the one list of
+what can be saved, skips every post with `mine` set and everything under it
+(its comments, which hang off a post that isn't saved, yours or not), and
+every comment with `mine` set and everything under one (which can only be
+yours, and whose key would contain your text anyway). It goes by `mine`,
+never by the author's name. From that:
 
-- no record is ever written for one of your comments: not its text, not the
-  upvote it starts with, not any vote you cast on it;
-- writing comments changes nothing in the file. The records come in seed
-  order, and inserting your comments doesn't change the relative order of
-  the seeded ones, so with the same votes, saves, hides, reads and joins the
-  file is byte for byte what it would be without them. `comment_count` was never
-  saved, so the higher count isn't either;
-- your comment can never own or shadow a seeded comment's key, even when its
-  author and text are exactly a seeded sibling's (a seed author called
-  `you`): it isn't in the list the first-owner rule picks from;
-- loading never touches your comments: a record can only resolve to an item
-  in that list. At load time there are none anyway (`main` loads before the
-  first frame), but the code doesn't rely on it.
+- no record is ever written for one of your posts or comments: not a post's
+  key, the upvote it starts with, any vote you cast on it, its save, hide
+  or read state, nor any comment on it or vote on one; not a comment's
+  text, its upvote or any vote on it;
+- writing posts and comments changes nothing in the file. The records come
+  in seed order; your posts are appended after the seed and skipped, and
+  inserting your comments doesn't change the relative order of the seeded
+  ones, so with the same votes, saves, hides, reads and joins on seeded
+  items the file is byte for byte what it would be without them.
+  `comment_count` was never saved, so the higher count isn't either;
+- your post or comment can never own or shadow a seeded one's key, even
+  when its group, author and title (or author and text) are exactly a
+  seeded post's (or sibling's), with a seed author called `you`: it isn't
+  in the list the first-owner rule picks from;
+- loading never touches your posts or comments: a record can only resolve
+  to an item in that list, so one naming your post's key, or a comment
+  under it, matches nothing and is dropped without counting as malformed.
+  At load time there are none anyway (`main` loads before the first
+  frame), but the code doesn't rely on it.
 
 A seeded comment that one of yours pushed to a later index still saves
 under its own key and loads back onto it: the key is built from content
@@ -1247,8 +1471,9 @@ matching. A record whose key matches nothing in the current seed is dropped
 without an error, and the next save leaves it out. No hashing is involved,
 so keys don't depend on the Rust release.
 
-**Shared keys.** Two items could share a key, say two posts with the same
-group, author and title, or two sibling replies with the same author and body.
+**Shared keys.** Two items could share a key, say two seeded posts with the
+same group, author and title (two posts of yours never do: they aren't
+items), or two sibling replies with the same author and body.
 Then the first in seed order (groups, then each post followed by its comments
 in pre-order) owns the key. The others are never written or loaded: their
 votes, saves, hides and reads last for the session only. A test checks that
@@ -1403,19 +1628,22 @@ workit/
                 ignored mouse events), loading the state file before the first
                 frame and saving it after the restore, messages on stderr
     app.rs      state, feeds, sorts, voting, saving, hiding, read posts,
-                joining, the Card/Compact toggle, search
+                joining, the Card/Compact toggle, the Create a post form
+                (opening, typing, the group, posting and landing on it), search
                 (query parsing, matching, highlight positions), comment focus
                 and collapse, the composer (typing, submitting, inserting your
                 comment and shifting the paths), find in comments (matching,
                 typing, showing a match, `n`/`p` between matches), key handling (the help's keys
                 included), mouse handling (hit-testing the click regions). No
                 rendering
-    data.rs     seed groups, posts, comments; `Comment::yours`, `YOU` and the
-                500-char limit
-    state.rs    the state file: content keys (never for your comments), format
+    data.rs     seed groups, posts, comments; `Post::yours`, `Comment::yours`,
+                `YOU`, and the 500-, 300- and 2000-char limits
+    state.rs    the state file: content keys (never for your posts or
+                comments), format
                 and its three versions, loading, atomic saving, path selection
     ui.rs       all rendering (cards and compact rows, read titles muted, the
-                view switch, the composer, the find bar and its highlights,
+                view switch, the sidebar's Create Post button, the Create a
+                post form, the composer, the find bar and its highlights,
                 the help overlay and its table, the footer's hint sets),
                 including offset upkeep, post-view and help scroll clamping,
                 revealing the focused comment and recording the click regions
@@ -1423,9 +1651,9 @@ workit/
 
 ## Testing
 
-238 unit tests, run with `cargo test`:
+271 unit tests, run with `cargo test`:
 
-- **`app.rs`** (97), on small custom data sets:
+- **`app.rs`** (113), on small custom data sets:
   - Home hides unjoined groups, and Popular hides low scores.
   - The exact order for each sort.
   - Feed cycling wraps in both directions, with Saved and then Hidden between
@@ -1614,7 +1842,55 @@ workit/
     the card in place under the cursor until a sort drops it (the search
     kept); with `is:read` kept, `m` in the feed and in the post view keeping
     the cards until a feed change.
-- **`ui.rs`** (107), rendering into a `TestBackend`:
+  - Create a post, on three groups (the first not joined) with a post in
+    each:
+    - `C` opening an empty form, changing nothing else, and Esc giving back
+      exactly the feed, on Home in both views, Popular, All and each group
+      feed (joined or not) in both views, an empty Saved in both views, and
+      with a kept search on Home in both views and on a group feed; the
+      starting group the current group on a group feed, else the first
+      joined one, and the first group when none is joined.
+    - `C` doing nothing in the post view, typed in the composer, the find
+      bar and search mode, and swallowed with the help open over the feed
+      and the post view.
+    - A `CreatePost` click opening the form on Home, doing nothing on a
+      group feed (a region from before the feed change), before the first
+      frame and in the post view; every mouse event ignored while the form
+      is open (`handles_mouse` false, nothing changed).
+    - `q`, `j`, `k`, `a`, `z`, `s`, `h`, `m`, `v`, `c`, `C`, `J`, `r`, `n`,
+      `p`, `g`, `G`, `?`, `/`, `[`, `]`, space, digits, `ñ` and `°` typed
+      into the focused field without acting; `Tab`, `BackTab` and
+      Shift-`BackTab` moving the focus; Backspace deleting `ñ` and `°` one
+      char each, and doing nothing on an empty field, never reaching the
+      other one.
+    - The 300 and 2000 limits counted in chars (`ñ`), with room again after
+      a Backspace.
+    - `↓` and `↑` wrapping over the groups, joined or not.
+    - Ctrl-W, Ctrl-U, Alt-x, Alt-q, Ctrl-Shift-C, Super-j, Ctrl/Alt-Backspace,
+      Ctrl/Alt-Enter, Alt-Esc, Ctrl-Tab, Alt-Down, Ctrl-Up, the other
+      arrows, Home, End, PgUp, PgDn, Delete, Insert, F1 and control chars
+      doing nothing; Shift-`A`, `?` and `Ñ` typed; Ctrl-C quitting.
+    - Enter with an empty, a spaces-only and a no-break-space title (and a
+      body) doing nothing, from either field.
+    - Posting from the Compact view under Top: appended (the other posts
+      unchanged), trimmed, by `you`, no flair, score 1 and upvoted,
+      `hours_ago` 0, no comments, read, `mine`, owned title and body (and
+      every seed post's title and body borrowed, none `mine`); then the group
+      feed, New, your post first and selected, the post view with a fresh
+      thread, `Post created`, the Compact view kept and the form reset;
+      `Esc` landing on it at the top, and the next `C` starting on that
+      group. Posting with no body from All with a kept search and Rising
+      clearing the search, and `q` landing on it. Two posts with the same
+      title in one group, the newer first, each opening its own body.
+    - Esc from the form restoring a scrolled Compact view with a kept
+      search exactly (`offset` included), and reopening starting empty.
+    - Your posts in Home only while the group is joined, in All, not in
+      Popular until its score reaches 500, in Rising; matched by `u/you`,
+      `you`, a title word, a body word, `w/` and `is:read u/you`.
+    - Your post voted on (cleared, flipped, back up), saved, marked unread,
+      commented on and replied to, found in, listed in Saved, hidden and
+      unhidden, back in its group, and marked read again.
+- **`ui.rs`** (120), rendering into a `TestBackend`:
   - The helpers `compact`, `age`, `wrap` and `truncate`.
   - The frontpage contents.
   - Sidebars hidden at narrow widths.
@@ -1821,10 +2097,10 @@ workit/
       wraps. The feed's section first and `1-18 of N` on the bottom border.
     - The current mode's section first: Feed (with a kept search too), or
       Post view then Feed, the rest in table order (Search mode, Composer,
-      Find in comments, Mouse, This help, Anywhere).
+      Find in comments, Create a post, Mouse, This help, Anywhere).
     - At 80×24, 100×30, 110×24 and 200×80, from the feed and the post view,
       scrolling through all of it: every line, and every description whole,
-      on screen. Tall enough (200×90), no scrolling and no position shown.
+      on screen. Tall enough (200×96), no scrolling and no position shown.
     - Each scrolling key, clamped at both ends; `G` storing `u16::MAX` and
       the renderer clamping it so the last row (`Ctrl-C`) is the box's last;
       `G` then `k` moving at once; the feed never moving.
@@ -1847,7 +2123,7 @@ workit/
       at 80×24, the scroll re-clamped to the new content and box, the last
       line on the box's last row (the whole content, unscrolled, when it
       fits) and `k` moving on the very next frame; a scroll left at the old
-      bottom clamped by a bigger box alone (to none at 80×90, where it
+      bottom clamped by a bigger box alone (to none at 80×96, where it
       fits), and down to 1×1 no panic.
     - From cards and compact rows scrolled down, a group feed with a kept
       search, an empty feed and a post view with a focused and a collapsed
@@ -1866,13 +2142,15 @@ workit/
       scroll within its clamp after `G`.
     - Every key of every footer hint set listed in the help table under its
       mode's section (the composer's sets under Composer, the find bar's
-      under Find in comments, the active find's under Post view), along with
-      the keys the feed and post view sets leave out; each section once; and
-      the footer only ever showing one of those sets, walking through the
-      feed, search, the post view, the help, the composer for a reply and a
-      comment, the find bar and an active find.
-    - Every char of the help table and the hint sets (the find bar's and
-      the active find's included, and the bar's title) one cell wide in
+      under Find in comments, the active find's under Post view, the form's
+      under Create a post), along with the keys the feed and post view sets
+      leave out, the form's `Backspace` and `Shift-Tab`, and `C` under Feed;
+      each section once; and the footer only ever showing one of those sets,
+      walking through the feed, search, the post view, the help, the
+      composer for a reply and a comment, the find bar, an active find and
+      the form.
+    - Every char of the help table and the hint sets (the find bar's, the
+      active find's and the form's included, and the bar's title) one cell wide in
       ratatui (`↓`, `↑`, `▲`, `▼` and `☆` included), and `▦`/`≡` unused.
   - Find in comments, on a post whose title and body mention the phrase,
     with alice's body holding it twice, carol's `jalapeño` twice, fillers,
@@ -1923,7 +2201,59 @@ workit/
       and `★ Saved`, and on a compact row's `▲`, `▼`, `☆` and `★`, voting or
       saving with the selection moved and the post never marked read or
       opened; a click on the card or row itself then opening and marking it.
-- **`state.rs`** (34), on in-memory strings and on files in a directory
+  - Create a post:
+    - At 110×24 and 80×24, every cell outside the feed column as in the
+      feed (header, nav, sidebar), the form's footer; ` Create a post `,
+      `Post to w/Engineering` and `↓/↑ change` right-aligned, the Title box
+      with `Hello ñ`, the orange cursor right after it and `7/300` (chars),
+      the Body box with `0/2000`, the focused box orange and the other grey,
+      one cursor on screen; after Tab, `↓` and a body of over 1000 chars, the
+      group `w/RemoteWork`, the borders swapped, the count, and the body's
+      11 rows exactly the last rows `draft_rows` makes, the cursor on the
+      last and the end of the text visible.
+    - Every size from 1×1 to 32×12, plus 30×8, 80×4, 80×5, 80×7, 200×4 and
+      30×24, with either field focused: no panic; at 30×8 the group box and
+      the Title box's top.
+    - Your post's card (`w/Engineering · Posted by u/you · just now`, no
+      flair, a muted title, its body, `▤ 0 Comments`, an orange `▲` and
+      `1`) and compact row (`▲     1 ▼ ☆ Hello there` and
+      `w/Engineering · just now · ▤ 0`, a blank column before the edge).
+    - Its post view with a body (title, blank, body, blank, `▲ 1 ▼`) and
+      with none (title, one blank row, `▲ 1 ▼`, then the rule), with the
+      `Post created` toast.
+    - "Create Post" on Home, Popular, All, Saved and Hidden: exactly its 13
+      orange cells a `CreatePost` region, one region, none on the rows
+      around; a click on its first and last cell opening the form and Esc
+      restoring the feed; the cell beside it doing nothing.
+    - A group feed drawing no "Create Post" and recording no region, the
+      ` Joined ` button opening nothing; a click before the first frame,
+      after a feed change with no frame since, and after an 80-column frame
+      (no sidebar) doing nothing; in the post view the region recorded and
+      a click doing nothing; with the form open the click ignored.
+    - At 110 columns and every height from 4 to 40, a region exactly where
+      ` Create Post ` is drawn, and from 12 rows.
+    - The form's footer, ` ↓/↑ group  tab title/body  enter post  esc
+      cancel`, on every feed in both views, under 80 columns, kept while
+      typing (`?` included) and after Tab, Esc bringing back the feed's set
+      (the kept search's set too); no `? help` in it.
+    - The help listing `C` under Feed, `click Create` under Mouse and every
+      key of the form's section, with the box still 67 columns.
+    - The form's labels and `↓`, `↑`, `▏` one cell wide.
+    - A card with no body: no preview row, 5 rows high, `▼` beside the
+      action row and still a vote region, at 80 and 110 columns; a seed
+      card keeping its two preview rows.
+    - A post with a 300-char title and a 2000-char body: the form at 80×24
+      and 110×24 showing `300/300`, `2000/2000`, the title's end with the
+      cursor and the body's end, and the body's cursor after a Tab; extra
+      keys ignored at both limits; the post view with the whole title and,
+      after `G`, the body's end and the action row; the card whole on
+      screen (every title row, the cut preview, the action row and both
+      borders, nothing past the column); the compact row cut with `…`
+      before `just now · ▤ 0`.
+    - The form's three boxes' corners on the feed column's edges, and
+      `↓/↑ change` right-aligned, at 60, 69, 70, 99, 100, 109 and 110
+      columns, with the nav from 70 and the sidebar from 100.
+- **`state.rs`** (38), on in-memory strings and on files in a directory
   under the system temp dir that each test creates and removes itself. No
   test reads or writes a real state file or reads `HOME`, `XDG_STATE_HOME`
   or `WORKIT_STATE`:
@@ -2027,6 +2357,22 @@ workit/
     on the same posts, the new post and the others unread), written back in
     the new seed order, and a `read` record matching nothing dropped
     without counting as malformed.
+  - Your posts: a run that makes `change_everything`'s changes and writes
+    two posts (one downvoted, saved, read, commented on with the comment
+    downvoted and replied to, then hidden; one with no body, upvoted and
+    read as it starts) saving byte for byte the file of the same changes
+    without them, with the posts before or after the changes; loading it
+    restoring the seeded changes and no post of yours, and writing it back
+    the same.
+  - Writing posts and nothing else creating no file.
+  - A post of yours with exactly a seeded post's key (a seed author called
+    `you`, the same group and title) never saved and never taking the key:
+    only the seeded post's vote is written, and it loads onto the seeded
+    post, with or without yours in the app, yours untouched.
+  - Loading `saved`, `hidden`, `read` and `vote` records naming your post's
+    key, and a vote naming a comment under it, matching nothing and
+    counting nothing as malformed, your post unchanged, while a seeded
+    record in the same file loads; no item ever pointing at your post.
 
 Lint with `arc f`, `arc lint` and `arc rust-clippy`. The `arc lint -e extra`
 engine isn't configured for `users/`.

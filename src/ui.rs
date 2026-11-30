@@ -22,6 +22,7 @@ use crate::app::App;
 use crate::app::CommentPath;
 use crate::app::Density;
 use crate::app::Feed;
+use crate::app::Field;
 use crate::app::Help;
 use crate::app::Hits;
 use crate::app::Mode;
@@ -29,7 +30,9 @@ use crate::app::Query;
 use crate::app::Sort;
 use crate::app::Target;
 use crate::data::Comment;
+use crate::data::MAX_BODY_CHARS;
 use crate::data::MAX_COMMENT_CHARS;
+use crate::data::MAX_TITLE_CHARS;
 use crate::data::Post;
 use crate::data::Vote;
 use crate::data::YOU;
@@ -56,6 +59,8 @@ const MIN_TITLE: usize = 20;
 const COMPOSER_ROWS: u16 = 3;
 /// The find bar's text rows, inside its border.
 const FIND_ROWS: u16 = 1;
+/// The Create a post form's Title field's text rows, inside its border.
+const FORM_TITLE_ROWS: u16 = 2;
 
 fn compact(n: i64) -> String {
     if n.abs() < 1_000 {
@@ -149,13 +154,14 @@ pub(crate) fn render(frame: &mut Frame, app: &mut App) {
         render_nav(frame, app, nav, &mut hits);
     }
     if show_sidebar {
-        render_sidebar(frame, app, sidebar);
+        render_sidebar(frame, app, sidebar, &mut hits);
     }
     match app.mode {
         Mode::Post { scroll } | Mode::Compose { scroll, .. } | Mode::Find { scroll, .. } => {
             render_post(frame, app, main, scroll, &mut hits)
         }
         Mode::Feed | Mode::Search => render_feed(frame, app, main, &mut hits),
+        Mode::Create => render_create(frame, app, main),
     }
     // Last, so it covers the body as drawn. Header and footer stay.
     render_help(frame, app, body, &mut hits);
@@ -327,6 +333,16 @@ const HELP_HINTS: &[Hint] = &[("j/k", "scroll"), ("g/G", "top/bottom"), ("?/esc"
 // The composer types every plain key, `?` included, so it has no `? help`.
 const REPLY_HINTS: &[Hint] = &[("type", "reply"), ("enter", "post"), ("esc", "cancel")];
 const COMMENT_HINTS: &[Hint] = &[("type", "comment"), ("enter", "post"), ("esc", "cancel")];
+// The Create a post form types every plain key, `?` included, so like the
+// composer's set it has no `? help`. Its keys can't be guessed, and the form
+// has room for all of them: 51 columns. `↓/↑` are the keys themselves, one
+// cell wide like everywhere in the help.
+const CREATE_HINTS: &[Hint] = &[
+    ("↓/↑", "group"),
+    ("tab", "title/body"),
+    ("enter", "post"),
+    ("esc", "cancel"),
+];
 
 /// The footer's hint set for the current mode.
 fn hints(app: &App) -> &'static [Hint] {
@@ -344,6 +360,7 @@ fn hints(app: &App) -> &'static [Hint] {
         Mode::Compose { .. } if app.thread.focus.is_some() => REPLY_HINTS,
         Mode::Compose { .. } => COMMENT_HINTS,
         Mode::Find { .. } => FIND_BAR_HINTS,
+        Mode::Create => CREATE_HINTS,
     }
 }
 
@@ -391,6 +408,7 @@ enum Section {
     Search,
     Compose,
     Find,
+    Create,
     Mouse,
     Help,
     Anywhere,
@@ -403,7 +421,7 @@ type HelpRow = (&'static [&'static str], &'static str);
 /// shows a few of these; a test checks that each footer key is listed here,
 /// in the section for its mode. Keep it in step with PLAN.md's "Key
 /// bindings" and "Mouse".
-const HELP: [(Section, &str, &[HelpRow]); 8] = [
+const HELP: [(Section, &str, &[HelpRow]); 9] = [
     (
         Section::Feed,
         "Feed",
@@ -418,6 +436,7 @@ const HELP: [(Section, &str, &[HelpRow]); 8] = [
             (&["J"], "join / leave the group, on a group feed"),
             (&["v"], "switch between the Card and Compact views"),
             (&["c"], "copy the post's link"),
+            (&["C"], "create a post"),
             (&["enter"], "open the post"),
             (&["1-4"], "sort by Hot, New, Top, Rising"),
             (&["Tab"], "next sort"),
@@ -485,6 +504,18 @@ const HELP: [(Section, &str, &[HelpRow]); 8] = [
         ],
     ),
     (
+        Section::Create,
+        "Create a post",
+        &[
+            (&["type"], "write the title or body: q, j, ? too"),
+            (&["↓/↑"], "next / previous group, wrapping"),
+            (&["Tab", "Shift-Tab"], "switch between Title and Body"),
+            (&["Backspace"], "delete a character"),
+            (&["enter"], "post it and open it, once it has a title"),
+            (&["esc"], "discard it, back to the feed"),
+        ],
+    ),
+    (
         Section::Mouse,
         "Mouse",
         &[
@@ -497,6 +528,10 @@ const HELP: [(Section, &str, &[HelpRow]); 8] = [
             (&["click search"], "search, like /"),
             (&["click comment"], "focus it, again to collapse / expand"),
             (&["click Reply"], "reply to that comment, like r"),
+            (
+                &["click Create"],
+                "the sidebar's button: write a post, like C",
+            ),
             (&["wheel"], "next / previous post, or scroll a post 3 lines"),
         ],
     ),
@@ -561,6 +596,7 @@ fn help_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         Mode::Post { .. } => Section::Post,
         Mode::Compose { .. } => Section::Compose,
         Mode::Find { .. } => Section::Find,
+        Mode::Create => Section::Create,
     };
     let sections = HELP
         .iter()
@@ -697,7 +733,10 @@ fn render_nav(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     }
 }
 
-fn render_sidebar(frame: &mut Frame, app: &App, area: Rect) {
+/// The right sidebar. On Home, Popular, All, Saved and Hidden the top box's
+/// "Create Post" button is recorded as a click target, on exactly the cells
+/// drawn; the group feeds' Join button isn't clickable.
+fn render_sidebar(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let width = usize::from(area.width.saturating_sub(4));
     let section = |title: &str| {
         Block::bordered()
@@ -740,13 +779,10 @@ fn render_sidebar(frame: &mut Frame, app: &App, area: Rect) {
         Feed::Home | Feed::Popular | Feed::All | Feed::Saved | Feed::Hidden => " Create Post ",
     };
     about.push(Line::raw(""));
-    about.push(
-        Line::from(Span::styled(
-            button,
-            Style::new().fg(Color::White).bg(ORANGE).bold(),
-        ))
-        .centered(),
-    );
+    // The button's row is left blank here and the button drawn on its own,
+    // where a centered line goes, so the cells recorded are the cells drawn.
+    let button_row = about.len() as u16;
+    about.push(Line::raw(""));
     let about_title = match app.feed {
         Feed::Group(g) => format!("About w/{}", app.groups[g].name),
         Feed::Home | Feed::Popular | Feed::All | Feed::Saved | Feed::Hidden => app.feed_name(),
@@ -760,7 +796,7 @@ fn render_sidebar(frame: &mut Frame, app: &App, area: Rect) {
         .take(4)
         .flat_map(|p| {
             [
-                Line::styled(truncate(p.title, width), Style::new().bold()),
+                Line::styled(truncate(&p.title, width), Style::new().bold()),
                 Line::styled(
                     truncate(
                         &format!(
@@ -813,7 +849,24 @@ fn render_sidebar(frame: &mut Frame, app: &App, area: Rect) {
             height: height.min(remaining),
             ..area
         };
-        frame.render_widget(Paragraph::new(lines).block(section(&title)), rect);
+        let block = section(&title);
+        let inner = block.inner(rect);
+        frame.render_widget(Paragraph::new(lines).block(block), rect);
+        if i == 0 {
+            let width = button.chars().count() as u16;
+            let x = inner.x + (inner.width / 2).saturating_sub(width / 2);
+            let cells =
+                Rect::new(x, inner.y.saturating_add(button_row), width, 1).intersection(inner);
+            if !cells.is_empty() {
+                frame.render_widget(
+                    Span::styled(button, Style::new().fg(Color::White).bg(ORANGE).bold()),
+                    cells,
+                );
+                if !matches!(app.feed, Feed::Group(_)) {
+                    hits.regions.push((cells, Target::CreatePost));
+                }
+            }
+        }
         y += rect.height;
     }
 }
@@ -960,6 +1013,9 @@ fn whole(rows: Vec<String>) -> Vec<(String, usize)> {
 /// Each row comes with how many of its leading chars are body text: all of
 /// them, except in a cut row, which ends with the `…`.
 fn preview(post: &Post, width: usize) -> Vec<(String, usize)> {
+    if post.body.trim().is_empty() {
+        return Vec::new();
+    }
     let flat = post.body.replace('\n', " ");
     let mut lines = whole(wrap(&flat, width));
     if lines.len() > PREVIEW_LINES {
@@ -1028,7 +1084,7 @@ fn highlight_rows(
 }
 
 fn card_height(post: &Post, width: usize) -> u16 {
-    let lines = 1 + wrap(post.title, width).len() + preview(post, width).len() + 1;
+    let lines = 1 + wrap(&post.title, width).len() + preview(post, width).len() + 1;
     lines as u16 + 2
 }
 
@@ -1160,14 +1216,14 @@ fn render_card(
     };
     let lines: Vec<Line> = std::iter::once(meta_line(app, post, width))
         .chain(highlight_rows(
-            post.title,
-            &app.search.highlights(post.title),
-            whole(wrap(post.title, width)),
+            &post.title,
+            &app.search.highlights(&post.title),
+            whole(wrap(&post.title, width)),
             title_style,
         ))
         .chain(highlight_rows(
-            post.body,
-            &app.search.highlights(post.body),
+            &post.body,
+            &app.search.highlights(&post.body),
             preview(post, width),
             Style::new().fg(Color::Gray),
         ))
@@ -1298,8 +1354,8 @@ fn compact_row(app: &App, post: &Post, selected: bool, width: usize) -> (Line<'s
         (false, true) => READ_TITLE,
     };
     let line = highlight_rows(
-        post.title,
-        &app.search.highlights(post.title),
+        &post.title,
+        &app.search.highlights(&post.title),
         vec![(shown, from_text)],
         title_style,
     )
@@ -1474,19 +1530,23 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
     let color = vote_color(post.vote);
     let mut lines: Vec<Line> = vec![meta_line(app, post, width), Line::raw("")];
     lines.extend(highlight_rows(
-        post.title,
-        &app.search.highlights(post.title),
-        whole(wrap(post.title, width)),
+        &post.title,
+        &app.search.highlights(&post.title),
+        whole(wrap(&post.title, width)),
         Style::new().fg(Color::White).bold(),
     ));
     lines.push(Line::raw(""));
-    lines.extend(highlight_rows(
-        post.body,
-        &app.search.highlights(post.body),
-        whole(wrap(post.body, width)),
-        Style::default(),
-    ));
-    lines.push(Line::raw(""));
+    // A post with no body (one of yours can have none) goes straight from
+    // the title to the action row, with no blank rows for the body.
+    if !post.body.trim().is_empty() {
+        lines.extend(highlight_rows(
+            &post.body,
+            &app.search.highlights(&post.body),
+            whole(wrap(&post.body, width)),
+            Style::default(),
+        ));
+        lines.push(Line::raw(""));
+    }
     let (mut action, _) = actions_line(post);
     action.spans.splice(
         0..0,
@@ -1656,19 +1716,31 @@ fn render_composer(frame: &mut Frame, app: &App, area: Rect) {
         )
         .padding(Padding::horizontal(1));
     let text = block.inner(area);
+    let lines = typed_lines(&app.draft, text, true);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
 
-    let (rows, cursor) = draft_rows(&app.draft, usize::from(text.width));
-    let skip = rows.len().saturating_sub(usize::from(text.height.max(1)));
+/// `text` word-wrapped to `area`'s width like a comment body: its last
+/// `area.height` rows (at least one), so the end is always visible, with the
+/// search box's cursor after the last char when `cursor` is set (see
+/// `draft_rows`).
+fn typed_lines(text: &str, area: Rect, cursor: bool) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let (rows, at) = if cursor {
+        draft_rows(text, width)
+    } else {
+        (wrap(text, width), 0)
+    };
+    let skip = rows.len().saturating_sub(usize::from(area.height.max(1)));
     let last = rows.len() - 1;
-    let lines: Vec<Line> = rows
-        .into_iter()
+    rows.into_iter()
         .enumerate()
         .skip(skip)
         .map(|(n, row)| {
-            if n < last {
+            if n < last || !cursor {
                 return Line::raw(row);
             }
-            let pad = cursor.saturating_sub(row.chars().count());
+            let pad = at.saturating_sub(row.chars().count());
             Line::from(vec![
                 Span::raw(row),
                 Span::raw(" ".repeat(pad)),
@@ -1678,8 +1750,88 @@ fn render_composer(frame: &mut Frame, app: &App, area: Rect) {
                 ),
             ])
         })
-        .collect();
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+        .collect()
+}
+
+/// The Create a post form, in place of the feed column: a box titled
+/// ` Create a post ` with the group it posts to (and how to change it, where
+/// it fits), then the Title field, `FORM_TITLE_ROWS` rows, and the Body
+/// field, in the rest of the column. Each field is a bordered box with its
+/// char count on the bottom border, orange with a cursor when focused. Rows
+/// that don't fit are clipped, down to a 1x1 terminal.
+fn render_create(frame: &mut Frame, app: &App, area: Rect) {
+    let form = &app.form;
+    let mut rest = area;
+    let mut take = |rows: u16| {
+        let height = rows.min(rest.height);
+        let taken = Rect { height, ..rest };
+        rest.y += height;
+        rest.height -= height;
+        taken
+    };
+    let head = take(3);
+    let title = take(FORM_TITLE_ROWS + 2);
+    let body = rest;
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(BORDER)
+        .title(Span::styled(
+            " Create a post ",
+            Style::new().fg(Color::White).bold(),
+        ))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(head);
+    let name = app
+        .groups
+        .get(form.group)
+        .map_or_else(String::new, |g| format!("w/{}", g.name));
+    let mut spans = vec![
+        Span::styled("Post to ", Style::new().fg(DIM)),
+        Span::styled(name, Style::new().fg(Color::White).bold()),
+    ];
+    let used = Line::from(spans.clone()).width();
+    let hint = "↓/↑ change";
+    let room = usize::from(inner.width);
+    if used + 2 + hint.chars().count() <= room {
+        spans.push(Span::raw(" ".repeat(room - used - hint.chars().count())));
+        spans.push(Span::styled(hint, Style::new().fg(DIM)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)).block(block), head);
+
+    let mut field = |label: &str, text: &str, max: usize, focused: bool, area: Rect| {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(if focused { ORANGE } else { BORDER })
+            .title(Line::styled(
+                format!(" {label} "),
+                Style::new().fg(Color::White).bold(),
+            ))
+            .title_bottom(
+                Line::styled(
+                    format!(" {}/{max} ", text.chars().count()),
+                    Style::new().fg(DIM),
+                )
+                .right_aligned(),
+            )
+            .padding(Padding::horizontal(1));
+        let lines = typed_lines(text, block.inner(area), focused);
+        frame.render_widget(Paragraph::new(lines).block(block), area);
+    };
+    field(
+        "Title",
+        &form.title,
+        MAX_TITLE_CHARS,
+        form.field == Field::Title,
+        title,
+    );
+    field(
+        "Body (optional)",
+        &form.body,
+        MAX_BODY_CHARS,
+        form.field == Field::Body,
+        body,
+    );
 }
 
 /// The find bar: a bordered box with the text as typed and the search
@@ -2202,8 +2354,8 @@ mod tests {
         app.posts = vec![Post {
             group: 0,
             author: "dana_k",
-            title,
-            body,
+            title: title.into(),
+            body: body.into(),
             score: 10,
             hours_ago: 1,
             ..Default::default()
@@ -3576,7 +3728,7 @@ mod tests {
         go_to(&mut app, Feed::All);
         let mut by_comments: Vec<usize> = (0..app.posts.len()).collect();
         by_comments.sort_by_key(|&i| std::cmp::Reverse(app.posts[i].comment_count));
-        let titles: Vec<String> = app.posts.iter().map(|p| truncate(p.title, 28)).collect();
+        let titles: Vec<String> = app.posts.iter().map(|p| truncate(&p.title, 28)).collect();
         let shown = |i: usize| titles[i].clone();
         let [top, .., fifth] = by_comments[..5] else {
             panic!("seed has 5 posts");
@@ -3882,10 +4034,10 @@ mod tests {
     #[test]
     fn compact_arrows_line_up_for_any_score_width() {
         let mut app = compact_app();
-        let post = |score, title| Post {
+        let post = |score, title: &'static str| Post {
             group: 0,
             author: "dana_k",
-            title,
+            title: title.into(),
             score,
             hours_ago: 1,
             ..Default::default()
@@ -4433,6 +4585,7 @@ mod tests {
             "Search mode",
             "Composer",
             "Find in comments",
+            "Create a post",
             "Mouse",
             "This help",
             "Anywhere",
@@ -4506,7 +4659,7 @@ mod tests {
         // Tall enough for all of it: no scrolling and no position.
         let mut app = App::new();
         press(&mut app, KeyCode::Char('?'));
-        let buf = buffer(&mut app, 200, 90);
+        let buf = buffer(&mut app, 200, 96);
         assert_eq!(app.hits.as_ref().unwrap().max_scroll, 0);
         let area = help_box(&app).unwrap();
         assert_eq!(area.height, help_text(&app, usize::MAX).len() as u16 + 2);
@@ -4777,7 +4930,7 @@ mod tests {
         assert!(big < small, "{big} < {small}");
         let inner = usize::from(help_box(&app).unwrap().width - 4);
         assert_eq!(usize::from(big), help_text(&app, inner).len() - 44);
-        buffer(&mut app, 80, 90);
+        buffer(&mut app, 80, 96);
         assert_eq!(help_scroll(&app), 0);
         buffer(&mut app, 30, 8);
         assert_eq!(
@@ -5081,7 +5234,7 @@ mod tests {
                 .flat_map(|(keys, _)| keys.iter())
                 .any(|k| *k == key || (key.chars().count() > 1 && k.eq_ignore_ascii_case(key)))
         };
-        let sets: [(&[Hint], Section); 11] = [
+        let sets: [(&[Hint], Section); 12] = [
             (FEED_HINTS, Section::Feed),
             (GROUP_HINTS, Section::Feed),
             (KEPT_SEARCH_HINTS, Section::Feed),
@@ -5092,6 +5245,7 @@ mod tests {
             (REPLY_HINTS, Section::Compose),
             (COMMENT_HINTS, Section::Compose),
             (FIND_BAR_HINTS, Section::Find),
+            (CREATE_HINTS, Section::Create),
             (HELP_HINTS, Section::Help),
         ];
         for (set, section) in sets {
@@ -5111,6 +5265,9 @@ mod tests {
             assert!(listed(Section::Post, key), "{key}");
         }
         assert!(listed(Section::Find, "Backspace"));
+        // The form's keys the footer leaves out, and how to open it.
+        assert!(listed(Section::Create, "Backspace") && listed(Section::Create, "Shift-Tab"));
+        assert!(listed(Section::Feed, "C"));
         // Each section once.
         for section in [
             Section::Feed,
@@ -5118,6 +5275,7 @@ mod tests {
             Section::Search,
             Section::Compose,
             Section::Find,
+            Section::Create,
             Section::Mouse,
             Section::Help,
             Section::Anywhere,
@@ -5144,6 +5302,7 @@ mod tests {
             "r?\x1b",
             "/e?\n",
             "n?\x1b/zz\x1b\x1b",
+            "C?q\x1bCx\n",
             "[[[[[[[",
         ] {
             for ch in keys.chars() {
@@ -5181,6 +5340,7 @@ mod tests {
             COMMENT_HINTS,
             FIND_BAR_HINTS,
             ACTIVE_FIND_HINTS,
+            CREATE_HINTS,
             HELP_HINTS,
         ] {
             for (key, what) in set {
@@ -6450,5 +6610,612 @@ mod tests {
         click(&mut app, (75, y));
         assert_eq!(app.mode, Mode::Post { scroll: 0 });
         assert!(app.posts[i].read);
+    }
+
+    // ---- Create a post ----
+
+    /// The form's footer, trimmed.
+    const CREATE_FOOTER: &str = " ↓/↑ group  tab title/body  enter post  esc cancel";
+
+    /// Opens the form with `C`, types `title`, and `body` after a Tab.
+    fn fill_form(app: &mut App, title: &str, body: &str) {
+        press(app, KeyCode::Char('C'));
+        type_str(app, title);
+        press(app, KeyCode::Tab);
+        type_str(app, body);
+    }
+
+    /// Posts `title` and `body` from the feed, and goes back to the feed.
+    fn post_and_back(app: &mut App, title: &str, body: &str) {
+        fill_form(app, title, body);
+        press(app, KeyCode::Enter);
+        press(app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Feed);
+    }
+
+    fn is_cursor(buf: &Buffer, x: u16, y: u16) -> bool {
+        buf[(x, y)].symbol() == "▏" && buf[(x, y)].fg == ORANGE
+    }
+
+    #[test]
+    fn the_form_replaces_the_feed_column_at_110_and_80_columns() {
+        for width in [110, 80] {
+            let mut app = App::new();
+            let feed = buffer(&mut app, width, 24);
+            press(&mut app, KeyCode::Char('C'));
+            type_str(&mut app, "Hello ñ");
+            let buf = buffer(&mut app, width, 24);
+            let (x, w) = main_column(width);
+            let why = format!("{width}x24");
+
+            // The header, nav and sidebar are as in the feed, cell for cell.
+            for y in 0..23 {
+                for cx in (0..width).filter(|&cx| cx < x || cx >= x + w) {
+                    assert_eq!(buf[(cx, y)], feed[(cx, y)], "{why}: ({cx}, {y})");
+                }
+            }
+            assert_eq!(rows(&buf)[23].trim_end(), CREATE_FOOTER, "{why}");
+            assert!(CREATE_FOOTER.chars().count() < 80);
+
+            // The group box, the Title field (focused) and the Body field.
+            let row = |y: u16| cut(&buf, x, w, y);
+            assert!(row(3).starts_with("╭ Create a post ─"), "{why}: {}", row(3));
+            let group = row(4);
+            assert!(
+                group.starts_with("│ Post to w/Engineering "),
+                "{why}: {group}"
+            );
+            assert!(group.ends_with(" ↓/↑ change │"), "{why}: {group}");
+            assert!(row(5).starts_with('╰'));
+            assert!(row(6).starts_with("╭ Title ─"), "{why}: {}", row(6));
+            assert_eq!(
+                row(7).trim_end(),
+                format!("│ Hello ñ▏{}│", " ".repeat(usize::from(w) - 11))
+            );
+            assert!(
+                is_cursor(&buf, x + 9, 7),
+                "{why}: the cursor after the text"
+            );
+            assert!(row(8).trim_matches(['│', ' ']).is_empty());
+            assert!(row(9).ends_with("─ 7/300 ╯"), "{why}: chars: {}", row(9));
+            assert!(row(10).starts_with("╭ Body (optional) ─"), "{why}");
+            assert!(row(11).starts_with("│  "), "{why}: empty, no cursor");
+            assert!(row(22).ends_with("─ 0/2000 ╯"), "{why}: {}", row(22));
+            assert_eq!(buf[(x, 6)].fg, ORANGE, "{why}: focused");
+            assert_eq!(buf[(x, 10)].fg, BORDER, "{why}: not focused");
+            let cursors = (0..width)
+                .flat_map(|cx| (0..24).map(move |y| (cx, y)))
+                .filter(|&(cx, y)| is_cursor(&buf, cx, y))
+                .count();
+            assert_eq!(cursors, 1, "{why}: only the focused field has one");
+
+            // Tab: the body takes the focus and the cursor; its text wraps,
+            // and a long one shows its last rows, the cursor on the last.
+            press(&mut app, KeyCode::Tab);
+            let body: String = (0..300).map(|n| format!("w{n} ")).collect::<String>();
+            let body = body.trim_end();
+            type_str(&mut app, body);
+            press(&mut app, KeyCode::Down);
+            let buf = buffer(&mut app, width, 24);
+            let row = |y: u16| cut(&buf, x, w, y);
+            assert!(row(4).starts_with("│ Post to w/RemoteWork "), "{why}: ↓");
+            assert_eq!(
+                row(7).trim_end(),
+                format!("│ Hello ñ {}│", " ".repeat(usize::from(w) - 11))
+            );
+            assert_eq!(buf[(x, 6)].fg, BORDER, "{why}");
+            assert_eq!(buf[(x, 10)].fg, ORANGE, "{why}");
+            let count = body.chars().count();
+            assert!(count > 1000);
+            assert!(
+                row(22).ends_with(&format!("─ {count}/2000 ╯")),
+                "{why}: {}",
+                row(22)
+            );
+            let (wrapped, cursor) = draft_rows(body, usize::from(w) - 4);
+            assert!(wrapped.len() > 11, "{why}: taller than its 11 rows");
+            let shown: Vec<String> = (11..22)
+                .map(|y| {
+                    row(y)
+                        .chars()
+                        .skip(2)
+                        .take(usize::from(w) - 4)
+                        .collect::<String>()
+                })
+                .map(|text| text.trim_end().to_owned())
+                .collect();
+            let last: Vec<String> = wrapped[wrapped.len() - 11..]
+                .iter()
+                .map(|r| r.trim_end().to_owned())
+                .collect();
+            assert_eq!(shown[..10], last[..10], "{why}: the last rows");
+            assert!(shown[10].starts_with(&last[10]), "{why}");
+            assert!(shown[10].ends_with("▏"), "{why}: {}", shown[10]);
+            assert!(is_cursor(&buf, x + 2 + cursor as u16, 21), "{why}");
+            assert!(shown.concat().contains("w299"), "{why}: the end is visible");
+        }
+    }
+
+    #[test]
+    fn the_form_draws_on_tiny_terminals() {
+        let mut app = App::new();
+        fill_form(
+            &mut app,
+            &"title words ".repeat(20),
+            &"body words ".repeat(150),
+        );
+        let sizes = (1..=32).flat_map(|w| (1..=12).map(move |h| (w, h))).chain([
+            (30, 8),
+            (80, 4),
+            (80, 5),
+            (80, 7),
+            (200, 4),
+            (30, 24),
+        ]);
+        for (width, height) in sizes {
+            for _ in 0..2 {
+                press(&mut app, KeyCode::Tab);
+                let buf = buffer(&mut app, width, height);
+                assert_eq!(app.mode, Mode::Create, "{width}x{height}");
+                if height >= 6 && width >= 20 {
+                    assert!(rows(&buf).concat().contains("Create"), "{width}x{height}");
+                }
+            }
+        }
+        // 30x8: no nav or sidebar, the group box and part of the Title field.
+        let buf = buffer(&mut app, 30, 8);
+        let shown = rows(&buf);
+        assert!(shown[3].starts_with("╭ Create a post ─"), "{}", shown[3]);
+        assert!(
+            shown[4].starts_with("│ Post to w/Engineering"),
+            "{}",
+            shown[4]
+        );
+        assert!(shown[6].starts_with("╭ Title ─"), "{}", shown[6]);
+    }
+
+    #[test]
+    fn your_post_card_and_compact_row_look_like_any_other() {
+        let mut app = App::new();
+        post_and_back(&mut app, "Hello there", "Some body words");
+        assert_eq!(app.feed, Feed::Group(0));
+        let i = app.view[0];
+        let post = app.posts[i].clone();
+        assert_eq!(
+            meta_text(&app, &post, 60),
+            "w/Engineering · Posted by u/you · just now",
+            "no flair tag"
+        );
+        let buf = buffer(&mut app, 110, 24);
+        let (x, y) = find(&buf, "w/Engineering · Posted by u/you · just now");
+        let after = cut(&buf, x + 42, 78 - x - 42, y);
+        let after = after.split('│').next().unwrap();
+        assert!(after.trim().is_empty(), "nothing after the age: {after:?}");
+        let (tx, ty) = find(&buf, "Hello there");
+        assert_eq!(ty, y + 1);
+        assert_eq!(buf[(tx, ty)].style().fg, Some(DIM), "read: you wrote it");
+        let (_, by) = find(&buf, "Some body words");
+        assert_eq!(by, y + 2);
+        assert!(rows(&buf)[usize::from(y + 3)].contains("▤ 0 Comments   ↗ Share   ☆ Save"));
+        let (sx, sy) = find(&buf, "▲");
+        assert_eq!(buf[(sx, sy)].fg, ORANGE, "upvoted by you");
+        assert_eq!(cut(&buf, sx, 1, sy + 1), "1");
+        assert_eq!(buf[(sx, sy + 1)].fg, ORANGE);
+
+        press(&mut app, KeyCode::Char('v'));
+        let text = row_text(&app, &post, 140);
+        assert!(text.starts_with(" ▲     1 ▼ ☆ Hello there   "), "{text}");
+        assert!(
+            text.ends_with("   w/Engineering · just now · ▤ 0"),
+            "{text}"
+        );
+        assert_eq!(text.chars().count(), 139, "a blank column before the edge");
+        let buf = buffer(&mut app, 110, 24);
+        let row = &rows(&buf)[6];
+        assert!(row.contains("▲     1 ▼ ☆ Hello there"), "{row}");
+        assert!(row.contains("just now · ▤ 0"), "{row}");
+    }
+
+    #[test]
+    fn your_post_view_shows_its_body_or_no_body_at_all() {
+        let mut app = App::new();
+        fill_form(&mut app, "With a body", "The body text");
+        press(&mut app, KeyCode::Enter);
+        let shown = rows(&buffer(&mut app, 110, 24));
+        let at = |needle: &str| shown.iter().position(|r| r.contains(needle)).unwrap();
+        assert_eq!(at("The body text"), at("With a body") + 2);
+        assert_eq!(at("▲ 1 ▼"), at("The body text") + 2);
+        assert!(shown[at("▲ 1 ▼")].contains("▤ 0 Comments"));
+        assert!(shown[3].contains("Post created") || shown[23].contains("Post created"));
+
+        press(&mut app, KeyCode::Esc);
+        fill_form(&mut app, "No body", "   ");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(&*app.selected_post().unwrap().body, "");
+        let shown = rows(&buffer(&mut app, 110, 24));
+        let at = |needle: &str| shown.iter().position(|r| r.contains(needle)).unwrap();
+        assert_eq!(at("▲ 1 ▼"), at("No body") + 2, "one blank row between");
+        let blank: String = shown[at("No body") + 1].chars().skip(22).take(56).collect();
+        assert!(blank.trim_matches(['│', ' ']).is_empty(), "{blank:?}");
+        assert!(shown[at("▲ 1 ▼") + 1].contains('─'), "then the rule");
+        assert_eq!(shown[23].trim_end(), " ✔ Post created");
+    }
+
+    #[test]
+    fn create_post_is_clickable_on_exactly_its_drawn_cells() {
+        for feed in [
+            Feed::Home,
+            Feed::Popular,
+            Feed::All,
+            Feed::Saved,
+            Feed::Hidden,
+        ] {
+            let mut app = App::new();
+            go_to(&mut app, feed);
+            let buf = buffer(&mut app, 110, 24);
+            let (x, y) = find(&buf, "Create Post");
+            let (left, right) = (x - 1, x + 11);
+            for cx in left - 3..=right + 3 {
+                let drawn = buf[(cx, y)].bg == ORANGE;
+                assert_eq!(drawn, (left..=right).contains(&cx), "{feed:?} {cx}");
+                let region = region_at(&app, (cx, y)) == Some(Target::CreatePost);
+                assert_eq!(region, drawn, "{feed:?}: ({cx}, {y})");
+            }
+            for cy in [y - 1, y + 1] {
+                assert_eq!(region_at(&app, (x, cy)), None, "{feed:?}");
+            }
+            let regions = app.hits.as_ref().unwrap().regions.iter();
+            let buttons: Vec<Rect> = regions
+                .filter(|(_, t)| *t == Target::CreatePost)
+                .map(|(r, _)| *r)
+                .collect();
+            assert_eq!(buttons, [Rect::new(left, y, 13, 1)], "{feed:?}");
+
+            for cx in [left, right] {
+                let before = format!("{:?}", (app.feed, &app.view, app.selected, app.sort));
+                click(&mut app, (cx, y));
+                assert_eq!(app.mode, Mode::Create, "{feed:?} {cx}");
+                assert_eq!(app.form.group, 0, "Engineering, the first joined");
+                buffer(&mut app, 110, 24);
+                press(&mut app, KeyCode::Esc);
+                let after = format!("{:?}", (app.feed, &app.view, app.selected, app.sort));
+                assert_eq!(after, before, "{feed:?}");
+                buffer(&mut app, 110, 24);
+            }
+            click(&mut app, (left - 1, y));
+            assert_eq!(app.mode, Mode::Feed, "{feed:?}: just beside it");
+        }
+    }
+
+    #[test]
+    fn the_join_button_and_stale_create_post_regions_open_nothing() {
+        // A group feed: its About box's Join button is no click target.
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('['));
+        let buf = buffer(&mut app, 110, 24);
+        let (x, y) = find(&buf, " Joined ");
+        assert!(!rows(&buf).concat().contains("Create Post"));
+        let regions = &app.hits.as_ref().unwrap().regions;
+        assert!(regions.iter().all(|(_, t)| *t != Target::CreatePost));
+        for cx in x..x + 8 {
+            click(&mut app, (cx, y));
+            assert_eq!((app.mode, app.status), (Mode::Feed, None), "{cx}");
+        }
+
+        // Before the first frame.
+        let mut app = App::new();
+        let buf = buffer(&mut App::new(), 110, 24);
+        let at = find(&buf, "Create Post");
+        click(&mut app, at);
+        assert_eq!(app.mode, Mode::Feed);
+
+        // After it stopped being drawn: a feed change with no frame since,
+        // and a frame too narrow for the sidebar.
+        buffer(&mut app, 110, 24);
+        assert_eq!(region_at(&app, at), Some(Target::CreatePost));
+        press(&mut app, KeyCode::Char('['));
+        click(&mut app, at);
+        assert_eq!(app.mode, Mode::Feed, "the region is from Home");
+        press(&mut app, KeyCode::Char(']'));
+        buffer(&mut app, 80, 24);
+        assert_eq!(region_at(&app, at), None);
+        click(&mut app, at);
+        assert_eq!(app.mode, Mode::Feed, "no sidebar at 80 columns");
+
+        // In the post view the button is drawn, and a click does nothing.
+        press(&mut app, KeyCode::Enter);
+        buffer(&mut app, 110, 24);
+        assert_eq!(region_at(&app, at), Some(Target::CreatePost));
+        click(&mut app, at);
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+
+        // With the form open the button is still drawn, and ignored.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('C'));
+        type_str(&mut app, "x");
+        buffer(&mut app, 110, 24);
+        let event = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: at.0,
+            row: at.1,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(!app.handles_mouse(&event));
+        click(&mut app, at);
+        assert_eq!((app.mode, app.form.title.as_str()), (Mode::Create, "x"));
+    }
+
+    #[test]
+    fn the_button_is_a_region_only_where_short_terminals_draw_it() {
+        let mut app = App::new();
+        for height in 4..=40 {
+            let buf = buffer(&mut app, 110, height);
+            let drawn = find_all(&buf, "Create Post");
+            let regions: Vec<Rect> = app
+                .hits
+                .as_ref()
+                .unwrap()
+                .regions
+                .iter()
+                .filter(|(_, t)| *t == Target::CreatePost)
+                .map(|(r, _)| *r)
+                .collect();
+            match drawn[..] {
+                [] => assert_eq!(regions, [], "{height}"),
+                [(x, y)] => {
+                    assert_eq!(regions, [Rect::new(x - 1, y, 13, 1)], "{height}");
+                    assert_eq!(cut(&buf, x - 1, 13, y), " Create Post ");
+                }
+                _ => panic!("{height}: {drawn:?}"),
+            }
+            assert_eq!(drawn.is_empty(), height < 12, "{height}");
+        }
+    }
+
+    #[test]
+    fn the_form_has_its_own_footer_on_every_feed_in_both_views() {
+        let mut app = App::new();
+        app.posts[0].saved = true;
+        let footer = |app: &mut App| rows(&buffer(app, 80, 24))[23].trim_end().to_owned();
+        for _ in 0..5 + app.groups.len() {
+            for _ in 0..2 {
+                press(&mut app, KeyCode::Char('v'));
+                press(&mut app, KeyCode::Esc);
+                let plain = footer(&mut app);
+                press(&mut app, KeyCode::Char('C'));
+                let form = footer(&mut app);
+                assert_eq!(form, CREATE_FOOTER, "{:?}", app.feed);
+                assert!(form.chars().count() < 80);
+                type_str(&mut app, "?q");
+                assert_eq!(footer(&mut app), form, "typing keeps it");
+                press(&mut app, KeyCode::Tab);
+                assert_eq!(footer(&mut app), form);
+                press(&mut app, KeyCode::Esc);
+                assert_eq!(footer(&mut app), plain, "{:?}: Esc", app.feed);
+            }
+            press(&mut app, KeyCode::Char(']'));
+        }
+        // With a kept search, Esc brings its set back.
+        type_str(&mut app, "/dead");
+        press(&mut app, KeyCode::Enter);
+        let kept = footer(&mut app);
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(footer(&mut app), CREATE_FOOTER);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(footer(&mut app), kept);
+        assert!(
+            !CREATE_HINTS.iter().any(|(key, _)| *key == "?"),
+            "? is typed"
+        );
+    }
+
+    #[test]
+    fn the_help_lists_c_the_button_and_the_form() {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('?'));
+        let lines = help_text(&app, usize::MAX);
+        let line = |start: &str| {
+            lines
+                .iter()
+                .find(|l| l.starts_with(start))
+                .unwrap_or_else(|| panic!("{start:?} in {lines:#?}"))
+                .clone()
+        };
+        assert!(line("  C ").ends_with("create a post"));
+        assert!(line("  click Create ").ends_with("write a post, like C"));
+        let form = lines.iter().position(|l| l == "Create a post").unwrap();
+        let section: Vec<&String> = lines[form..].iter().take_while(|l| !l.is_empty()).collect();
+        for key in ["type", "↓/↑", "Tab, Shift-Tab", "Backspace", "enter", "esc"] {
+            assert!(
+                section.iter().any(|l| l.starts_with(&format!("  {key} "))),
+                "{key}: {section:#?}"
+            );
+        }
+        // The new rows fit the box's 67 columns, so nothing wraps at 80.
+        assert_eq!(help_width() + 4, 67);
+    }
+
+    #[test]
+    fn the_forms_glyphs_are_one_cell_wide() {
+        let mut app = App::new();
+        fill_form(&mut app, "t", "b");
+        let text = rows(&buffer(&mut app, 110, 24)).concat();
+        for needle in [
+            " Create a post ",
+            "Post to ",
+            "↓/↑ change",
+            " Title ",
+            " Body (optional) ",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+            assert_eq!(
+                Line::raw(needle).width(),
+                needle.chars().count(),
+                "{needle}"
+            );
+        }
+        for ch in ['↓', '↑', '▏'] {
+            assert_eq!(Span::raw(ch.to_string()).width(), 1, "{ch}");
+        }
+    }
+
+    #[test]
+    fn a_card_with_no_body_has_no_blank_preview_row() {
+        let mut app = App::new();
+        post_and_back(&mut app, "Title only", "  ");
+        let post = app.posts[app.view[0]].clone();
+        assert!(post.body.is_empty());
+        assert_eq!(preview(&post, 40), Vec::<(String, usize)>::new());
+        // Border, meta, title, action row, border: the vote column's 3 rows.
+        assert_eq!(card_height(&post, 40), 5);
+        for width in [80, 110] {
+            let buf = buffer(&mut app, width, 24);
+            let (_, y) = find(&buf, "Title only");
+            let shown = rows(&buf);
+            let card = &shown[usize::from(y - 2)..=usize::from(y + 2)];
+            assert!(card[0].contains('╭'), "{width}: {card:#?}");
+            assert!(card[1].contains("u/you · just now"), "{width}: {card:#?}");
+            assert!(card[3].contains("▼   ▤ 0 Comments"), "{width}: {card:#?}");
+            assert!(card[4].contains('╰'), "{width}: {card:#?}");
+            // The arrows stay on the vote column and still vote.
+            let (x, _) = find(&buf, "▼   ▤ 0 Comments");
+            assert_eq!(
+                region_at(&app, (x, y + 1)),
+                Some(Target::Vote(0, Vote::Down))
+            );
+        }
+        // A seed post's card is unchanged: two preview rows.
+        let seed = App::new();
+        assert_eq!(preview(&seed.posts[0], 40).len(), 2);
+    }
+
+    #[test]
+    fn a_post_at_both_limits_draws_whole_at_80_and_110_columns() {
+        let title: String =
+            (0..40).map(|n| format!("title{n:02} ")).collect::<String>()[..299].to_owned() + "Z";
+        let body: String =
+            (0..250).map(|n| format!("body{n:03} ")).collect::<String>()[..1999].to_owned() + "Q";
+        assert_eq!((title.chars().count(), body.chars().count()), (300, 2000));
+        let mut app = App::new();
+        fill_form(&mut app, &title, &body);
+        type_str(&mut app, "more");
+        press(&mut app, KeyCode::BackTab);
+        type_str(&mut app, "more");
+        assert_eq!((app.form.title.len(), app.form.body.len()), (300, 2000));
+        for width in [80, 110] {
+            let (x, w) = main_column(width);
+            let buf = buffer(&mut app, width, 24);
+            let row = |y: u16| cut(&buf, x, w, y);
+            assert!(row(9).ends_with("─ 300/300 ╯"), "{width}: {}", row(9));
+            assert!(row(22).ends_with("─ 2000/2000 ╯"), "{width}: {}", row(22));
+            assert!(
+                row(8).contains("titZ▏"),
+                "{width}: the title's end, the cursor"
+            );
+            assert!(row(21).contains("body249Q"), "{width}: the body's end");
+        }
+        press(&mut app, KeyCode::Tab);
+        let buf = buffer(&mut app, 80, 24);
+        assert!(
+            cut(&buf, 22, 58, 21).contains("body249Q▏"),
+            "the body's cursor"
+        );
+
+        press(&mut app, KeyCode::Enter);
+        for width in [80, 110] {
+            // The post view: the whole title, then the body down to its end.
+            let buf = buffer(&mut app, width, 24);
+            assert!(rows(&buf)[6].contains("title00"), "{width}");
+            press(&mut app, KeyCode::Char('G'));
+            let shown = rows(&buffer(&mut app, width, 24));
+            let end = shown.iter().position(|r| r.contains("body249Q")).unwrap();
+            assert!(shown[end + 2].contains("▲ 1 ▼"), "{width}");
+            press(&mut app, KeyCode::Char('g'));
+        }
+        press(&mut app, KeyCode::Esc);
+        for width in [80, 110] {
+            // The card: every title row, two preview rows, the action row and
+            // the bottom border, all on screen, nothing past the column.
+            let (x, w) = main_column(width);
+            let buf = buffer(&mut app, width, 24);
+            let shown: Vec<String> = (0..24).map(|y| cut(&buf, x, w, y)).collect();
+            let top = shown
+                .iter()
+                .position(|r| r.contains("u/you · just now"))
+                .unwrap();
+            let height = usize::from(card_height(
+                &app.posts[app.view[0]],
+                usize::from(w) - usize::from(VOTE_WIDTH) - 4,
+            ));
+            assert!(top - 1 + height <= 23, "{width}: the card fits");
+            let card = &shown[top - 1..top - 1 + height];
+            assert!(card[0].starts_with('╭') && card[height - 1].starts_with('╰'));
+            assert!(
+                card.iter().any(|r| r.contains("titZ")),
+                "{width}: {card:#?}"
+            );
+            assert!(card[height - 3].contains("… "), "{width}: {card:#?}");
+            assert!(card[height - 2].contains("▤ 0 Comments"), "{width}");
+            for r in card {
+                assert!(
+                    r.starts_with(['╭', '│', '╰']) && r.ends_with(['╮', '│', '╯']),
+                    "{r}"
+                );
+            }
+        }
+        press(&mut app, KeyCode::Char('v'));
+        for width in [80, 110] {
+            let (x, w) = main_column(width);
+            let buf = buffer(&mut app, width, 24);
+            let row = cut(&buf, x, w, 6);
+            assert!(row.starts_with(" ▲     1 ▼ ☆ title00 "), "{width}: {row}");
+            assert!(row.contains("…  just now · ▤ 0"), "{width}: {row}");
+        }
+    }
+
+    #[test]
+    fn the_form_fills_the_feed_column_as_the_nav_and_sidebar_come_and_go() {
+        let mut app = App::new();
+        fill_form(
+            &mut app,
+            "A title long enough to wrap onto a second row here, maybe",
+            "b",
+        );
+        for width in [60, 69, 70, 99, 100, 109, 110] {
+            let (x, w) = main_column(width);
+            let buf = buffer(&mut app, width, 24);
+            let why = format!("{width}x24");
+            for (y, left, right) in [
+                (3, '╭', '╮'),
+                (5, '╰', '╯'),
+                (6, '╭', '╮'),
+                (9, '╰', '╯'),
+                (10, '╭', '╮'),
+                (22, '╰', '╯'),
+            ] {
+                assert_eq!(buf[(x, y)].symbol(), left.to_string(), "{why} ({x}, {y})");
+                assert_eq!(
+                    buf[(x + w - 1, y)].symbol(),
+                    right.to_string(),
+                    "{why} ({y})"
+                );
+            }
+            let group = cut(&buf, x, w, 4);
+            assert!(
+                group.starts_with("│ Post to w/Engineering ") && group.ends_with(" ↓/↑ change │"),
+                "{why}: {group}"
+            );
+            assert!(rows(&buf)[0].starts_with("╭"), "{why}: the header");
+            assert_eq!(
+                rows(&buf)[3].contains("╭ Home "),
+                width >= 100,
+                "{why}: the sidebar"
+            );
+            assert_eq!(
+                rows(&buf)[4].contains("⌂ Home"),
+                width >= 70,
+                "{why}: the nav"
+            );
+        }
     }
 }

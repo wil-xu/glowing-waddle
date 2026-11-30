@@ -86,9 +86,9 @@ enum Item {
 /// post's key followed by the author and body of each comment on the way
 /// down to it, its own last.
 ///
-/// Comments you wrote this session (`Comment::mine`) are not items, and
-/// neither is anything under one: they are never saved, can't own a key,
-/// and no record can name them. Each item's path is its current one, so a
+/// Posts and comments you wrote this session (`Post::mine`,
+/// `Comment::mine`) are not items, and neither is anything under one: they
+/// are never saved, can't own a key, and no record can name them. Each item's path is its current one, so a
 /// seeded comment pushed to a later index by one of yours keeps its key.
 fn items(app: &App) -> Vec<(Vec<&str>, Item)> {
     fn walk<'a>(
@@ -115,7 +115,10 @@ fn items(app: &App) -> Vec<(Vec<&str>, Item)> {
         .map(|(g, group)| (vec![group.name], Item::Group(g)))
         .collect();
     for (i, post) in app.posts.iter().enumerate() {
-        let key = vec![app.groups[post.group].name, post.author, post.title];
+        if post.mine {
+            continue;
+        }
+        let key = vec![app.groups[post.group].name, post.author, &post.title];
         out.push((key.clone(), Item::Post(i)));
         walk(&post.comments, &key, &[], i, &mut out);
     }
@@ -593,7 +596,7 @@ mod tests {
         Post {
             group: groups.iter().position(|g| g.name == group).unwrap(),
             author,
-            title,
+            title: title.into(),
             score,
             hours_ago,
             comments,
@@ -663,8 +666,8 @@ mod tests {
         App::with_data(groups, posts)
     }
 
-    fn titles(app: &App) -> Vec<&'static str> {
-        app.view.iter().map(|&i| app.posts[i].title).collect()
+    fn titles(app: &App) -> Vec<&str> {
+        app.view.iter().map(|&i| &*app.posts[i].title).collect()
     }
 
     fn find<'a>(app: &'a App, title: &str) -> &'a Post {
@@ -1856,7 +1859,7 @@ mod tests {
             .posts
             .iter()
             .filter(|p| p.read)
-            .map(|p| p.title)
+            .map(|p| &*p.title)
             .collect();
         assert_eq!(read, ["pizza", "biscuit"], "in the new seed order");
         assert!(!find(&app, "new post").read && !find(&app, "dead code").read);
@@ -1867,5 +1870,162 @@ mod tests {
              read\tDogs\tkim\tbiscuit\n",
             "the new seed order, and the record matching nothing dropped"
         );
+    }
+
+    // ---- Your posts ----
+
+    fn tab(app: &mut App) {
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    }
+
+    /// Opens the form with `C`, types `title`, and `body` after a Tab, and
+    /// posts it, landing in its post view.
+    fn create(app: &mut App, title: &str, body: &str) {
+        press(app, "C");
+        press(app, title);
+        tab(app);
+        press(app, body);
+        press(app, "\n");
+        assert!(app.selected_post().is_some_and(|p| p.mine));
+    }
+
+    /// Two posts of yours: the first, in the first joined group, downvoted,
+    /// saved, commented on, its comment downvoted and replied to, then
+    /// hidden; the second, with no body, in the next group, left upvoted
+    /// and read, as it starts. Ends back on Home.
+    fn write_posts(app: &mut App) {
+        create(app, "my post", "my body");
+        press(app, "zsrmy comment\nzrmy reply\na");
+        let mine = app.selected_post().unwrap();
+        assert_eq!((mine.vote, mine.saved, mine.read), (Vote::Down, true, true));
+        assert_eq!(mine.comments[0].vote, Vote::Down);
+        assert_eq!(mine.comments[0].replies[0].vote, Vote::None);
+        esc(app);
+        esc(app);
+        press(app, "h");
+        assert!(app.posts.iter().any(|p| p.mine && p.hidden));
+        // The next group in the form, which isn't joined in the seed.
+        press(app, "C");
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        press(app, "second\n");
+        assert!(
+            app.selected_post()
+                .is_some_and(|p| p.mine && p.body.is_empty())
+        );
+        esc(app);
+        while app.feed != Feed::Home {
+            press(app, "]");
+        }
+    }
+
+    #[test]
+    fn your_posts_leave_the_saved_file_byte_for_byte_the_same() {
+        let dir = TempDir::new("your-posts");
+        let with = dir.0.join("with");
+        let without = dir.0.join("without");
+        run(&with, seed(), |app| {
+            change_everything(app);
+            write_posts(app);
+            assert_eq!(app.posts.len(), 5);
+        });
+        run(&without, seed(), change_everything);
+        let saved = fs::read(&with).unwrap();
+        assert_eq!(saved, fs::read(&without).unwrap());
+        assert_eq!(String::from_utf8(saved).unwrap(), CHANGED_READ);
+
+        // Interleaved: your posts first, then the seeded changes.
+        let between = dir.0.join("between");
+        run(&between, seed(), |app| {
+            write_posts(app);
+            change_everything(app);
+        });
+        assert_eq!(fs::read_to_string(&between).unwrap(), CHANGED_READ);
+
+        // Loading it restores the seeded changes and none of your posts.
+        let app = run(&with, seed(), |_| {});
+        assert_eq!(app.posts.len(), 3);
+        assert!(app.posts.iter().all(|p| !p.mine));
+        assert_eq!(find(&app, "pizza").vote, Vote::Down);
+        assert_eq!(fs::read_to_string(&with).unwrap(), CHANGED_READ);
+    }
+
+    #[test]
+    fn writing_posts_alone_saves_nothing() {
+        let dir = TempDir::new("only-posts");
+        let path = dir.0.join("state");
+        run(&path, seed(), write_posts);
+        assert_eq!(dir.entries(), Vec::<String>::new(), "no file created");
+    }
+
+    #[test]
+    fn your_post_never_takes_a_seeded_posts_key() {
+        // A seeded post by someone whose name is `you`, so that one of yours
+        // with the same group and title has exactly its key.
+        let same = || {
+            let groups = vec![group("Engineering", true)];
+            let posts = vec![post(&groups, "Engineering", "you", "same", 100, 1, vec![])];
+            App::with_data(groups, posts)
+        };
+        let mut app = same();
+        create(&mut app, "same", "mine");
+        // Yours is first (New) and stays upvoted, saved and read; the seeded
+        // one, below it, is downvoted.
+        press(&mut app, "sq");
+        assert_eq!(app.view, [1, 0]);
+        press(&mut app, "jz");
+        assert_eq!((app.posts[1].vote, app.posts[1].saved), (Vote::Up, true));
+        assert_eq!((app.posts[0].vote, app.posts[0].read), (Vote::Down, false));
+        let text = encode(&app, &seed_joined(&same()));
+        assert_eq!(
+            text, "workit-state 1\nvote\tdown\tEngineering\tyou\tsame\n",
+            "only the seeded post's vote, under its key"
+        );
+
+        let mut fresh = same();
+        assert_eq!(apply(&mut fresh, text.as_bytes()), Ok(0));
+        assert_eq!(
+            (fresh.posts[0].score, fresh.posts[0].vote),
+            (99, Vote::Down)
+        );
+
+        // Loaded into a run with your post, it still lands on the seeded one.
+        let mut again = same();
+        create(&mut again, "same", "mine");
+        let before = format!("{:?}", again.posts[1]);
+        assert_eq!(apply(&mut again, text.as_bytes()), Ok(0));
+        assert_eq!(
+            (again.posts[0].score, again.posts[0].vote),
+            (99, Vote::Down)
+        );
+        assert_eq!(format!("{:?}", again.posts[1]), before, "yours untouched");
+    }
+
+    #[test]
+    fn loading_never_touches_your_posts() {
+        let mut app = seed();
+        create(&mut app, "mine", "my body");
+        press(&mut app, "zrhello\n");
+        esc(&mut app);
+        esc(&mut app);
+        let mine = app.posts.len() - 1;
+        let before = format!("{:?}", app.posts[mine]);
+        let group = app.groups[app.posts[mine].group].name;
+        let key = format!("{group}\tyou\tmine");
+        let file = format!(
+            "workit-state 3\n\
+             saved\t{key}\n\
+             hidden\t{key}\n\
+             read\t{key}\n\
+             vote\tup\t{key}\n\
+             vote\tup\t{key}\tyou\thello\n\
+             saved\tFood\tchef\tpizza\n"
+        );
+        assert_eq!(apply(&mut app, file.as_bytes()), Ok(0), "none malformed");
+        assert_eq!(format!("{:?}", app.posts[mine]), before);
+        assert!(find(&app, "pizza").saved, "the seeded record loads");
+        assert!(items(&app).iter().all(|(_, item)| match item {
+            Item::Post(i) | Item::Comment(i, _) => *i != mine,
+            Item::Group(_) => true,
+        }));
     }
 }
