@@ -34,6 +34,10 @@ fix whichever one is wrong. Don't let them drift apart.
 - Like Reddit, the feed has a Card view (a bordered card per post, the
   default) and a Compact view (one row per post), switched at runtime with
   `v` or the switch on the sort-tab row.
+- Like clicking a name on Reddit, `u` (or a click on a card's `u/<author>`)
+  opens that person's profile: their posts and their comments on two tabs,
+  and their post and comment karma in the sidebar (see Profiles). Going
+  back lands exactly where you were.
 - Like Reddit and most keyboard-driven apps, `?` opens a sheet of every key
   binding and what the mouse does, over the screen it was opened from (see
   Help overlay). The footer only has room for some of them.
@@ -49,9 +53,12 @@ fix whichever one is wrong. Don't let them drift apart.
 - Persisting anything beyond votes, saves, hidden posts, read posts and group
   membership.
   The feed, sort, search, Card/Compact view, selection, scroll, comment focus
-  and collapse state, find in comments, the help overlay and the toast start
-  fresh on every run,
-  on Home, Hot, in the Card view, at the top, with the help closed.
+  and collapse state, find in comments, an open profile (its tab, selection
+  and where it goes back to), the help overlay and the toast start fresh on
+  every run,
+  on Home, Hot, in the Card view, at the top, with the help closed and no
+  profile open. Votes, saves and reads made from a profile are saved like
+  any others: they are the same fields.
 - Keeping the comments you write. They last for the session only: every run
   starts with the seed tree, and nothing about them (their text, your upvote
   on them, any vote you cast on them, the higher comment count) reaches the
@@ -205,7 +212,8 @@ The screen is a header (3 rows), a body, and a footer (1 row).
 - **Footer:** key hints, which change with the mode. There are separate sets
   for the feed, the feed with a kept search, search mode, the post view with
   and without a focused comment, the post view with a find active, the
-  composer, the find bar, the Create a post form and the help overlay. They are
+  composer, the find bar, the Create a post form, a profile's Posts and
+  Comments tabs and the help overlay. They are
   constants next to `render_footer` (`FEED_HINTS`, `GROUP_HINTS`, ...),
   picked by `hints`. The plain feed set is `a/z vote`, `1-4 sort`, `[/] feed`,
   `/ search`, `s save`, `h hide`, `? help`, `q quit` (72 columns, counting
@@ -231,11 +239,16 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   - `m mark` (read / unread). It came after all of the above, with the group
     set already at the limit, so it is in neither set (nor in the post view
     set, also at 80); opening a post marks it read anyway, and `?` lists `m`.
-  - `C create`. It came last, with the group set at exactly 80 columns, so
+  - `C create`. It came after `m mark`, with the group set at exactly 80 columns, so
     it is in neither feed set. The sidebar's "Create Post" button names the
     action and opens the form on a click, wherever the sidebar is drawn
     (100 columns and up), and `?` lists `C`. On a group feed, whose About
     box has the Join button instead, `C` and the help are the way in.
+  - `u profile` (11 columns). It would make the plain set 83 and the group
+    set 91, and the post view sets 90 and 88, so it is in none of them: `?`
+    lists it under Feed and Post view, and a click on a card's `u/<author>`
+    does the same. The kept-search set (63) could take it, but `u` showing
+    only while a search is kept would suggest it needs one.
 
   The feed set with a kept search is unchanged and still lists `enter open`:
   `j/k move`, `enter open`, `/ edit search`, `esc clear search`, `q quit`.
@@ -283,7 +296,8 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   and `Space`). The hints are the same in both views. A status toast
   (green, `✔ …`) replaces the hints until the next key press, left click or
   wheel event (see Mouse). `n`/`p` with a find active show
-  `✔ Match k of N` the same way.
+  `✔ Match k of N` the same way. A profile has its own two sets, see
+  Profiles.
 - **Responsive:** the left nav shows only when the body is at least 70 columns
   wide, and the right sidebar only at 100 or more.
 
@@ -329,7 +343,8 @@ preview rows, and 1 action row. Here is what goes on each row:
   matches are black on orange just the same, between grey cells. The meta
   and action rows aren't highlighted. Highlighting only restyles cells:
   wrapping, `card_height` and scrolling are the same as without it, and with no
-  free-text terms a card renders exactly as it would with no query.
+  free-text terms a card renders exactly as it would with no query. A
+  profile's cards and rows are never highlighted (see Profiles).
 
 ### Compact rows
 
@@ -417,6 +432,111 @@ wrapped message replaces the cards:
 
 In an empty feed, Enter, voting, saving, hiding and `m` do nothing.
 
+### Profiles (`u`)
+
+`u` on the selected card or compact row (in any feed, either view, with or
+without a kept search; nothing in an empty feed), or a left click on a
+card's `u/<author>`, opens that author's profile. `u` in the post view opens
+the focused comment's author's, or the post's author's when nothing is
+focused, a find active or not. Like the post view, the profile replaces the
+feed column; the header, nav, sidebar and footer stay. Rendered at 110×24,
+`u` then `t` on the frontpage:
+
+```
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ◉  workit     ⌕ Search Home                                                           ● u/you  ✦ 1.3k karma│
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭────────────────────╮╭ u/dana_k ────────────────────────────────────────────╮╭ u/dana_k ────────────────────╮
+│ ⌂ Home             ││ Posts 1   Comments 4                                 ││ 1.2k post karma              │
+│ ↗ Popular          │╰──────────────────────────────────────────────────────╯│ 708 comment karma            │
+│ ◎ All              │╭──────────────────────────────────────────────────────╮│                              │
+│ ☆ Saved            ││ w/Engineering · We deleted 40k lines of dead code a… ││ 1 post · 4 comments          │
+│ ⊘ Hidden           ││ ▲ 120 ▼ · 2h ago                                     │╰──────────────────────────────╯
+│                    ││ Next goal: delete the code that deletes the code.    │╭ Trending today ──────────────╮
+│ GROUPS             │╰──────────────────────────────────────────────────────╯│ Hackathon 2026 is happening… │
+│ ● w/Engineering    │╭──────────────────────────────────────────────────────╮│ w/Announcements · 545 comme… │
+│ ● w/RemoteWork     ││ w/Engineering · We deleted 40k lines of dead code a… ││ Biscuit got his own visitor… │
+│ ● w/OfficeLife     ││ ▲ 98 ▼ · 2h ago                                      ││ w/DogsOfTheOffice · 406 com… │
+│ ● w/Hackathon      ││ They are resting now.                                ││ Unpopular opinion: most of … │
+│ ○ w/Announcements  │╰──────────────────────────────────────────────────────╯│ w/Engineering · 393 comments │
+│ ● w/Foodies        │╭──────────────────────────────────────────────────────╮│ New building opens Monday: … │
+│ ○ w/DogsOfTheOffice││ w/Engineering · Unpopular opinion: most of our micr… ││ w/Announcements · 332 comme… │
+│ ● w/OncallSurvivors││ ▲ 260 ▼ · 12h ago                                    │╰──────────────────────────────╯
+│                    ││ A distributed monolith is the worst of both worlds   │
+│                    ││ and I've lived in three.                             │
+│                    │╰──────────────────────────────────────────────────────╯
+╰────────────────────╯╭──────────────────────────────────────────────────────╮
+ j/k move  t posts  enter open  a/z vote  ? help  esc back
+```
+
+- **Tabs.** A box titled `u/<name>` holds one row, ` Posts N   Comments M`,
+  where N and M count what each tab lists. The active tab is drawn like the
+  active sort tab (orange, bold, underlined), the other dim. A profile
+  always opens on Posts at the top; `t` switches tabs, and each tab keeps
+  its own selection and scroll for as long as the profile is open.
+- **Posts** lists the author's posts that aren't hidden, from every group,
+  joined or not, newest first (`hours_ago` ascending, ties in seed order).
+  They are cards or compact rows, drawn by the same `render_card` and
+  `render_compact_row` as the feed, in the current view: selected, read,
+  voted and saved posts look exactly as they do there. The one difference:
+  nothing is highlighted. Search isn't available in a profile and a kept
+  feed search doesn't filter its lists, so lighting its terms there would
+  suggest a filter that isn't applied (`card_highlights` gives no
+  highlights in `Mode::Profile`). Comment entries never highlight either.
+  The feed and the post view (a post opened from the profile included)
+  highlight as before, and so does the kept search back in the feed.
+- **Comments** lists every comment by the author on every post, a hidden
+  post included, newest first, ties in seed order (by post, then in
+  pre-order within it). Comments under a collapsed ancestor are listed too:
+  collapsing is the post view's state, not the comment's. Each entry is a
+  bordered box like a card (orange when selected): `w/<group> · <post
+  title>` cut with `…`, then `▲ <score> ▼ · <age>` colored like a comment's
+  votes in the post view, then the body cut to 2 rows with `…` like a card
+  preview (`preview_text`).
+- **Lists are never stored.** `App::profile_posts` and
+  `App::profile_comments` work them out from `posts` whenever they are
+  needed, so coming back to a profile shows the posts and comments as they
+  are now: a vote you cast, a comment you wrote (u/you's profile lists it).
+  Only the selection and scroll are kept, as indices (`Spot`).
+- **Empty tabs** show a centered message in place of the list:
+  **"u/<name> hasn't posted yet"** / "Press t to see their comments", or
+  **"u/<name> hasn't commented yet"** / "Press t to see their posts".
+- **Scrolling** follows the feed's rule (see Scrolling): the renderer keeps
+  the selected entry fully on screen, writing the tab's `offset` back.
+- **Sidebar.** An About box titled `u/<name>` replaces the feed's About box:
+  the post karma (the sum of the current scores of all of the author's
+  posts, hidden ones included), the comment karma (the same for their
+  comments), and `N posts · M comments`, how many of each they wrote (hidden
+  posts counted, so N can exceed the Posts tab's count). Scores already
+  include your votes, so your votes count. It has no button. The stacking
+  rules on short terminals still apply, and Trending today stays.
+- **Header.** Unchanged, placeholder or kept query included. Search isn't
+  available in a profile: `/` and a click on the box do nothing.
+- **Footer.** Two sets, one per tab, so `t` names where it goes: on Posts
+  `j/k move`, `t comments`, `enter open`, `a/z vote`, `s save`, `v view`,
+  `? help`, `esc back` (78 columns), and on Comments the same with
+  `t posts` and neither `s save`, which does nothing there, nor `v view`
+  (59). Comment entries look the same in both views, so on that tab `v`
+  changes nothing you can see (only the Posts tab and the feed): a capture
+  of the real binary showed the Card and Compact Comments screens
+  identical under a footer offering `v view`. `v` still works there, with
+  its toast, and `?` lists it. The Posts set
+  had room for one of `v view` and `m mark` and took `v`: a profile has no
+  view switch on screen to find it by, while opening a post marks it read
+  anyway. Both leave out `c` (only a toast), as the feed sets do. `?` lists
+  every key.
+- It draws without panicking down to 1×1, and fits at 80×24 and 110×24.
+  It uses no new glyph.
+
+**Going back.** `Esc`, `q` and `Backspace` go back (see Selection behavior
+for what is restored). A post opened from the profile (`Enter`, or a click)
+is an ordinary post view, except that its last step back (`q`, `Backspace`,
+or the `Esc` after the find and the focus are cleared) lands on the
+profile, on the same tab with the same selection and scroll. `u` there
+opens that author's profile in place of the current one, fresh (Posts, at
+the top), even for the same author, and going back from it lands where the
+first profile was opened from: there is one return point, not a history.
+
 ### Post view (Enter)
 
 The post replaces the feed column. The header, nav, sidebar and footer stay,
@@ -445,7 +565,8 @@ focused comment's header row (`u/<author> · <age>`, and the `[+]` and reply
 count when collapsed) is drawn like the active nav entry: orange on the
 highlight background, bold. `Esc` clears the focus and stays in the post; the
 next `Esc` goes back to the feed. `q` and `Backspace` always go back (unless
-the help is open: then `q` closes it, see Help overlay).
+the help is open: then `q` closes it, see Help overlay). For a post opened
+from a profile, "back" is the profile (see Profiles).
 
 **Comment votes.** With a comment focused, `a`/`z` vote on it instead of the
 post, with the same arithmetic (see Selection behavior). An upvote draws its
@@ -774,8 +895,9 @@ Persistence).
 ### Help overlay (`?`)
 
 `?` in the feed (either view, any feed, an empty one and one with a kept
-search included) or in the post view (focused or not, with a find active or
-not) opens a box titled `Keys` over the body. In search mode `?` is typed
+search included), in the post view (focused or not, with a find active or
+not) or in a profile (either tab, an empty one included) opens a box titled
+`Keys` over the body. In search mode `?` is typed
 into the query like any other printable key, and so it is in the composer,
 the find bar and the Create a post form. Captured from the real binary in a 110×24 tmux pane,
 right after `?` on the frontpage:
@@ -798,31 +920,35 @@ right after `?` on the frontpage:
 │ ● w/Hackathon      │   c              copy the post's link                           │got his own visitor… │
 │ ○ w/Announcements  │   C              create a post                                  │TheOffice · 406 com… │
 │ ● w/Foodies        │   enter          open the post                                  │r opinion: most of … │
-│ ○ w/DogsOfTheOffice│   1-4            sort by Hot, New, Top, Rising                  │ering · 393 comments │
-│ ● w/OncallSurvivors│   Tab            next sort                                      │ding opens Monday: … │
-│                    │   [/]            previous / next feed                           │cements · 332 comme… │
-│                    │   /              search, editing a kept search                  │─────────────────────╯
-│                    │   esc            clear a kept search                            │
-╰────────────────────╰───────────────────────────────────────────────────── 1-18 of 90 ╯
+│ ○ w/DogsOfTheOffice│   u              open the author's profile                      │ering · 393 comments │
+│ ● w/OncallSurvivors│   1-4            sort by Hot, New, Top, Rising                  │ding opens Monday: … │
+│                    │   Tab            next sort                                      │cements · 332 comme… │
+│                    │   [/]            previous / next feed                           │─────────────────────╯
+│                    │   /              search, editing a kept search                  │
+╰────────────────────╰──────────────────────────────────────────────────── 1-18 of 108 ╯
  j/k scroll  g/G top/bottom  ?/esc close
 ```
 
-- **One table.** Everything in the box comes from `HELP` in `ui.rs`: nine
-  sections (Feed, Post view, Search mode, Composer, Find in comments, Create
-  a post, Mouse, This help, Anywhere for Ctrl-C), each a list of rows, each row its keys (shown joined by `, `) and
+- **One table.** Everything in the box comes from `HELP` in `ui.rs`: ten
+  sections (Feed, Post view, Profile, Search mode, Composer, Find in
+  comments, Create a post, Mouse, This help, Anywhere for Ctrl-C), each a list of rows, each row its keys (shown joined by `, `) and
   what they do. It mirrors "Key bindings" and "Mouse" below, so change them
   together. A test fails if a key of any footer hint set is missing from its
   mode's section, so the footer can't name a key the help doesn't explain.
-  The Feed and Post view sections list `m`, and Search mode lists the
-  `is:read/unread` filter under `w/ u/ flair:`. Feed lists `C` (`create a
-  post`), Mouse lists `click Create` (the sidebar's button), and Create a
-  post lists `type`, `↓/↑`, `Tab, Shift-Tab`, `Backspace`, `enter` and
-  `esc`. The new rows are no wider than the old widest, so the box is still
-  67 columns.
-- **Order.** The section for the mode it was opened from comes first (Feed
-  or Post view), then the others in table order. It never opens from search
-  mode, the composer, the find bar or the Create a post form, which type `?`
-  like any other printable key. A blank line separates
+  The Feed and Post view sections list `m` and `u`, Search mode lists the
+  `is:read/unread` filter under `w/ u/ flair:`, Feed lists `C` (`create a
+  post`), Profile lists every key of a profile (`c`, `m`, `v` (left out on
+  Comments), `PgDn/PgUp`, `g/G`, `q` and `Backspace`, which its footer sets
+  leave out, included), Mouse lists `click Create` (the sidebar's button),
+  `click u/name` and `click entry`, and says that `click tab` also switches
+  a profile's tab, and Create a post lists `type`, `↓/↑`, `Tab, Shift-Tab`,
+  `Backspace`, `enter` and `esc`. None of the new rows is wider than the old
+  widest, so the box is still 67 columns.
+- **Order.** The section for the mode it was opened from comes first (Feed,
+  Post view or Profile; a post opened from a profile is the post view),
+  then the others in table order. It never opens from search mode, the
+  composer, the find bar or the Create a post form, which type `?` like any
+  other printable key. A blank line separates
   sections. Headings are white and bold, keys orange and bold, as in the
   footer. Each section's key column is as wide as its longest keys.
 - **Layout.** The box is centered over the body, whatever the mode drew
@@ -839,24 +965,26 @@ right after `?` on the frontpage:
   it to the content height and writes it back on every frame, as in the post
   view, so `G` then `k` moves at once, and after a resize the scroll fits the
   new box: never past the last line, and none at all when everything fits. When there is more than fits, the bottom border
-  shows the lines in view, `1-18 of 90` at 80×24. The 90 lines fit whole
-  from 96 rows.
+  shows the lines in view, `1-18 of 108` at 80×24. The 108 lines fit whole
+  from 114 rows.
 - **Modal.** The help sits on top of the mode and leaves it alone. Closing
   it returns to exactly the screen it was opened from: mode, feed, sort,
-  kept search, selection, `offset`, view, post scroll, focus and collapse.
+  kept search, selection, `offset`, view, post scroll, focus and collapse,
+  and a profile's tab, selection and scroll.
   While it is open:
   - `?`, `Esc` and `q` close it. `q` never quits here.
   - `j`/`↓`, `k`/`↑` scroll 1 line, `PgDn`/`Space` and `PgUp` 10, `g`/`Home`
     and `G`/`End` go to the top and bottom.
   - Every other key does nothing. Voting, saving, hiding, `m`, joining, the
-    view toggle, sorts, feeds, search, opening, comment focus and collapse
-    never reach the screen underneath.
+    view toggle, sorts, feeds, search, opening, comment focus and collapse,
+    `u` and `t` never reach the screen underneath.
   - Any key press clears a toast, as always, and Ctrl-C still quits and
     saves.
   - The wheel scrolls it 3 lines per notch, anywhere on screen, clamped. A
     left click inside the box does nothing. A left click anywhere else
     closes it and does nothing more, even where the screen underneath drew a
-    card, tab, switch, nav entry, search box or comment header (see Mouse).
+    card, author, tab, switch, nav entry, search box, comment header or
+    profile entry (see Mouse).
 - **Not saved.** Whether it is open and its scroll are session state only.
   Every run starts with it closed, and the state file doesn't change.
 
@@ -886,8 +1014,9 @@ enum Vote { Up, None /* default */, Down }
   `App.posts`. An index never changes once a post has it: the only change to
   the list while running is a post you write, appended at the end, and
   nothing is ever removed or reordered (feeds and sorts only reorder
-  `view`). So `view`, `selected`, the click regions and the post view's
-  "open post" stay valid across a post. Indices shift whenever the seed
+  `view`). So `view`, `selected`, the click regions, the post view's
+  "open post" and a profile's `Profile.open` (a post opened from a profile,
+  such an index) stay valid across a post. Indices shift whenever the seed
   changes, so the state file names a post by its content instead (see
   Persistence).
 - **Comments have no ID either.** The post view identifies a comment by its
@@ -908,7 +1037,9 @@ enum Vote { Up, None /* default */, Down }
   are held in only three places: `Thread.focus`, `Thread.collapsed` and the
   last frame's click regions (plus the copy of the thread in `Find.before`
   while the find bar is open, when no comment can be written; Enter empties
-  it). The find's matches aren't among them: they are worked out from the
+  it; and the post view a profile was opened from, kept whole in
+  `Origin::Post` to go back to). A profile's Comments tab holds no path: its
+  selection and scroll are indices into a list worked out afresh. The find's matches aren't among them: they are worked out from the
   tree each time, and the current match is `Thread.focus`. Before anything
   reads them again, the submit
   calls `Thread::make_room(at)`, which, for the new comment's path `at` =
@@ -916,8 +1047,13 @@ enum Vote { Up, None /* default */, Down }
   starts with `parent` and has an index of `i` or more there. So each
   collapsed comment is still collapsed and drawn as collapsed, and `n`/`p`
   and votes (which only ever follow `focus`) reach the comments you meant.
-  Then the parent is removed from `collapsed` (a reply expands it) and the
-  focus is set to `at`. The click regions are simply dropped, as a view
+  The submit shifts a kept `Origin::Post` thread the same way when it is
+  the same post (`shift`, the one rule both use), and, on a post opened
+  from a profile, puts the Comments tab's selection and scroll back on the
+  entries they were on: it notes them by post and path before the insert,
+  shifts the paths, and finds them in the new list (your new comment can
+  come before them in u/you's). Then the parent is removed from `collapsed`
+  (a reply expands it) and the focus is set to `at`. The click regions are simply dropped, as a view
   toggle drops them, so a click before the next frame hits nothing; the
   next frame records them afresh. Paths stay plain paths and seed comments
   get no ID: the shift is a few lines in one place, and every other rule
@@ -983,15 +1119,16 @@ enum Vote { Up, None /* default */, Down }
 | `density: Density` | `Card` (the default) or `Compact`. Toggled by `v` and the view switch, never by a rebuild, and not saved |
 | `sort: Sort` | `Hot`, `New`, `Top`, `Rising`. Set to `New` by posting |
 | `feed: Feed` | `Home`, `Popular`, `All`, `Saved`, `Hidden`, `Group(usize)`. Set to the post's group by posting |
-| `mode: Mode` | `Feed`, `Search`, `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open; `scroll` is the shrunk viewport's, which a submit carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to), `Create` (the Create a post form in place of the feed column; the feed underneath is left alone, so Esc returns to it as it was). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft`, the find in `find`, the form in `form` |
+| `mode: Mode` | `Feed`, `Search`, `Profile` (a profile, see `profile`), `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open; `scroll` is the shrunk viewport's, which a submit carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to), `Create` (the Create a post form in place of the feed column; the feed underneath is left alone, so Esc returns to it as it was). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft`, the find in `find`, the form in `form`, the profile in `profile`. The post the post view shows is `shown_index()`: `profile.open` when set, else `view[selected]` |
 | `query: String` | search text, raw as typed. Kept after leaving search mode with Enter. Cleared by posting |
 | `search: Query` | `query` parsed into free-text terms and filters (`groups`, `authors`, `flairs` and `states`, the `is:` values). Re-parsed on every rebuild of `view`, and used both to filter and to highlight |
 | `help: Option<Help>` | the `?` overlay: `None` when closed (at startup), else `Help { scroll: u16 }`. While it is open, keys and clicks go to it and `mode` is left as it was. `scroll` is clamped by the renderer. Not saved |
 | `hits: Option<Hits>` | where the most recent frame drew each clickable thing, written by the renderer on every frame. `None` until the first frame (see Mouse). A submit empties its regions |
 | `draft: String` | the composer's text, raw as typed, at most 500 chars. Emptied when the composer opens, on Esc and on a submit. Only used in `Mode::Compose`. What it answers is `thread.focus`, which can't change while the composer is open |
-| `find: Option<Find>` | find in comments: `None` with no find, else `Find { text, before }`, while the bar is open (`Mode::Find`) or the find is active (the post view, after Enter on a match). `text` is raw as typed, at most `MAX_FIND_CHARS` = 100 chars. `before` is the thread from when `/` opened the bar, for Esc, and empty once the bar closes. The matches and the current match aren't stored (see Find in comments). Cleared when a post is opened and when you go back to the feed. Not saved |
+| `find: Option<Find>` | find in comments: `None` with no find, else `Find { text, before }`, while the bar is open (`Mode::Find`) or the find is active (the post view, after Enter on a match). `text` is raw as typed, at most `MAX_FIND_CHARS` = 100 chars. `before` is the thread from when `/` opened the bar, for Esc, and empty once the bar closes. The matches and the current match aren't stored (see Find in comments). Cleared when a post is opened and when you go back to the feed or a profile; moved into `Origin::Post` when `u` opens a profile from the post view, and back when you return. Not saved |
 | `form: PostForm` | the Create a post form: `group` (an index into `groups`), `title` and `body` (raw as typed, at most `MAX_TITLE_CHARS` = 300 and `MAX_BODY_CHARS` = 2000 chars) and `field: Field` (`Title`, the default, or `Body`), the focused one. Set afresh when the form opens (empty, on the starting group) and reset to the default on Esc and on a post. Only used in `Mode::Create`. Not saved |
-| `thread: Thread` | the open post's comment state: `focus: Option<CommentPath>`, `collapsed: HashSet<CommentPath>` (see Data model, and how a submit shifts both) and `reveal: bool` (set when `focus` moves by `n`/`p` or a submit, cleared by the renderer once it has scrolled). Reset to the default whenever a post is opened. Only read in the post view and the composer |
+| `thread: Thread` | the open post's comment state: `focus: Option<CommentPath>`, `collapsed: HashSet<CommentPath>` (see Data model, and how a submit shifts both) and `reveal: bool` (set when `focus` moves by `n`/`p` or a submit, cleared by the renderer once it has scrolled). Reset to the default whenever a post is opened, except that `Enter` on a profile's comment focuses it and asks for a reveal, with nothing collapsed. Moved into `Origin::Post` when `u` opens a profile from the post view. Only read in the post view and the composer |
+| `profile: Option<Profile>` | the open profile, also while a post opened from it is shown: `Profile { author, tab, posts, comments, origin, open }`. `tab` is `ProfileTab::Posts` or `Comments`; `posts` and `comments` are each tab's `Spot { selected, offset }`, indices into its list, `offset` maintained by the renderer; `origin` is the one return point, `Origin::Feed` or `Origin::Post { scroll, thread, find }` (the post view it was opened from, whole); `open` is the post opened from the profile (an index into `posts`) while the post view shows it, else `None`. The lists themselves aren't stored (see Profiles). `None` in the feed and in a post view opened from the feed. Not saved |
 | `status: Option<&'static str>` | toast text. Every toast in it is a fixed string. Cleared on the next key press, left click or wheel event |
 | `match_toast: Option<(usize, usize)>` | the `Match k of N` toast after `n`/`p` with a find active, kept apart so `status` stays a fixed string. Shown and cleared like `status`, which wins if both are set (they never are) |
 | `karma: u32` | fixed at 1,337 (shown as `1.3k`). Votes don't change it |
@@ -1148,6 +1285,32 @@ current feed and sort, and the view updates on every keystroke.
   the cursor would lose your place.
 - **Comment votes follow the same rules.** Posts and comments share one
   function for the arithmetic, and comments are never reordered.
+- **A profile never touches the feed.** Opening one, everything done in it
+  and in a post opened from it, and going back leave `feed`, `sort`, the
+  kept search, `view`, `selected` and `offset` exactly as they were: a post
+  opened from a profile is `Profile.open`, not the feed's selection, even
+  when it isn't in the feed. Going back to the feed doesn't rebuild it, for
+  the same reason a vote doesn't: you go back to find your place. So a post
+  you unsaved from the profile stays in the Saved feed until the next
+  rebuild, as an unsave in the feed would, and with `is:unread` kept a post
+  read from the profile keeps its card. `v` is the exception, being one
+  setting: the feed comes back in the view you picked, and the renderer
+  scrolls as after any toggle. Every move into, out of or within a profile
+  (a tab switch included) drops the last frame's click regions, since a
+  profile's cards record the same `Card`/`Vote`/`Save` targets by index into
+  another list.
+- **Going back to the post view restores it whole.** A profile opened with
+  `u` from the post view keeps that post view in `Origin::Post`: its scroll,
+  `thread` (focus, collapsed set, reveal) and `find`. Going back puts them
+  back, so `Esc` and `q` then behave as they did. A reply written in a post
+  opened from the profile shifts the kept thread's paths if it is the same
+  post (see Data model), so the focus still names the same comment.
+- **Going back to a profile keeps its place.** A profile's lists are worked
+  out afresh, so they show what changed meanwhile, while each tab keeps its
+  `Spot`. The lists only ever grow (nothing in a profile or its post view
+  hides a post), and only by a comment you write, so the indices stay valid;
+  the submit moves the Comments selection and scroll onto the same entries
+  when your new comment lands before them in the list.
 - **These rules differ on purpose.** You change feed, sort or search to get a
   new list, so landing at its top is expected. You vote on a card while
   looking at it, so it should stay put. Hiding is different again: you hide a
@@ -1163,6 +1326,7 @@ Persistence).
 
 | Key | Feed | Post view |
 |---|---|---|
+| `u` | open the selected post's author's profile (does nothing in an empty feed) | open the focused comment's author's profile, or the post's author's with none focused, a find active or not |
 | `j`/`↓`, `k`/`↑` | select next / prev | scroll 1 line |
 | `PgDn` / `PgUp` | move 5 posts (cards or rows) | scroll 10 lines |
 | `Space` | — | scroll 10 lines |
@@ -1181,10 +1345,10 @@ Persistence).
 | `1`-`4` / `Tab` | set / cycle sort | — |
 | `[` / `]` | prev / next feed | — |
 | `/` | enter search mode, editing any kept query | open the find bar, with an active find's text |
-| `Esc` | clear a kept search. Otherwise nothing, so it never quits | clear an active find; else unfocus the comment; else back to feed |
+| `Esc` | clear a kept search. Otherwise nothing, so it never quits | clear an active find; else unfocus the comment; else back to feed (to the profile for a post opened from one) |
 | `?` | open the help (see Help overlay) | same |
-| `q` | quit | back to feed |
-| `Backspace` | — | back to feed |
+| `q` | quit | back to feed (or the profile) |
+| `Backspace` | — | back to feed (or the profile) |
 
 `—` means the key does nothing. In particular, `J` does nothing in the post
 view, even on a post from a group feed. Like sorting and switching feeds, it
@@ -1195,9 +1359,33 @@ neither: you go back to the feed to write a post, as on Reddit's frontpage.
 same selection. The `···`
 on a card's action row stays decorative.
 
+**Profile** (see Profiles):
+
+| Key | Profile |
+|---|---|
+| `j`/`↓`, `k`/`↑` | select the next / previous post or comment in the active tab |
+| `PgDn` / `PgUp` | move 5 entries |
+| `g`/`Home`, `G`/`End` | first / last entry |
+| `t` | switch between Posts and Comments, each keeping its selection and scroll |
+| `Enter` | open the post in the post view, marking it read; on a comment, open its post, marking it read, with that comment focused and revealed like `n`, nothing collapsed |
+| `a` / `z` | upvote / downvote the selected post or comment, the usual arithmetic, nothing re-sorted |
+| `s` | save / unsave the selected post (toast). Nothing on the Comments tab |
+| `m` | mark the selected post read / unread (toast). Nothing on the Comments tab |
+| `c` | "Link copied to clipboard!" toast, either tab |
+| `v` | switch between the Card and Compact views (toast), as in the feed, which shares the setting |
+| `?` | open the help |
+| `Esc`, `q`, `Backspace` | go back to where the profile was opened from (`q` never quits here) |
+| Ctrl-C | quit, as everywhere |
+| anything else | nothing: `u`, `h`, `J`, `1`-`4`, `Tab`, `[`, `]`, `/`, `r`, `n`, `p` and Space included |
+
+In an empty tab, `Enter`, `a`, `z`, `s`, `m` and `c` do nothing. A post
+opened from a profile takes the post view's keys above, with "back to feed"
+meaning back to the profile, and `u` there opening the new profile in place
+of the old one.
+
 **Search mode:**
 
-- Every printable key, including `q`, `j`, `J`, `h`, `m`, `v`, `n`, `p`, `r`,
+- Every printable key, including `q`, `j`, `J`, `h`, `m`, `u`, `v`, `n`, `p`, `r`,
   `C`, `?`, `/` and digits, is typed into the query. Phrases and the `w/`, `u/`,
   `flair:` and `is:` filters are described under Search.
 - Known limitation: modifiers are ignored here, so a Ctrl or Alt chord
@@ -1208,7 +1396,7 @@ on a card's action row stays decorative.
 - Enter returns to the feed and keeps the filter.
 - Esc returns to the feed and clears it.
 
-**Help overlay** (open over the feed or the post view):
+**Help overlay** (open over the feed, the post view or a profile):
 
 | Key | Help |
 |---|---|
@@ -1221,7 +1409,7 @@ on a card's action row stays decorative.
 **Composer** (`r` or a `Reply` click in the post view):
 
 - Every printable key, including `q`, `j`, `k`, `r`, `n`, `p`, `a`, `z`,
-  `s`, `c`, `C`, `h`, `m`, `v`, `J`, `g`, `G`, `?`, `/`, space and digits, is typed into
+  `s`, `c`, `C`, `h`, `m`, `u`, `v`, `J`, `g`, `G`, `?`, `/`, space and digits, is typed into
   the draft, and none of them acts. Only unmodified or Shift-modified keys
   count: Shift is how capitals and symbols arrive. Any key with Ctrl, Alt or
   another modifier (Ctrl-W, Ctrl-U, Alt-x, Ctrl-Backspace, Alt-Enter) does
@@ -1241,7 +1429,7 @@ on a card's action row stays decorative.
 
 | Key | Find bar |
 |---|---|
-| any printable key (`n`, `p`, `q`, `j`, `r`, `m`, `C`, `?`, `/`, space, digits included), unmodified or with Shift | typed, up to 100 chars (chars, not bytes); the focus moves to the first match from where it was when the bar opened |
+| any printable key (`n`, `p`, `q`, `j`, `r`, `m`, `u`, `C`, `?`, `/`, space, digits included), unmodified or with Shift | typed, up to 100 chars (chars, not bytes); the focus moves to the first match from where it was when the bar opened |
 | `Backspace` | delete one char (nothing on empty text) |
 | `Enter` | close the bar; the find stays active on a match, and is dropped with blank text or no match |
 | `Esc` | cancel: no find, and the focus, collapsed set and scroll from before `/` |
@@ -1293,6 +1481,7 @@ wheel included, and so is any event before the first frame is drawn. `handles_mo
 | a card: any cell of its drawn rectangle, borders and the visible part of a clipped card included | select it and open it, like `Enter`, which marks it read | — |
 | a card's `▲` / `▼` | select it and vote, like `a` / `z`. Doesn't open the post or re-sort | — |
 | a card's `☆ Save` / `★ Saved` | select it and save / unsave (toast), like `s` | — |
+| a card's `u/<author>` on its meta row: exactly its drawn cells, `u/` included, not `Posted by`; none when the row has dropped the author | open the author's profile, like `u` on it. Doesn't open the post and doesn't move the selection, so going back lands on the feed exactly as before the click (`selected` and `offset` included) | — |
 | a compact row: any cell of it, the meta and blanks included | select it and open it, like `Enter`, which marks it read | — |
 | a compact row's `▲` / `▼` | select it and vote, like `a` / `z`. Doesn't open the post or re-sort | — |
 | a compact row's `☆` / `★` | select it and save / unsave (toast), like `s` | — |
@@ -1305,8 +1494,19 @@ wheel included, and so is any event before the first frame is drawn. `handles_mo
 | a comment's `Reply` label, exactly its 5 cells | not drawn | focus that comment and open the composer for it, in one click, like `r`. On the focused comment it just opens the composer |
 | the wheel, anywhere | select the next / previous card or row, like `j` / `k` | scroll 3 lines, clamped like `j` / `k` |
 
-**While the help is open** (feed or post view underneath), the table above
-doesn't apply. The wheel scrolls the help 3 lines per notch, clamped like
+In a profile:
+
+| Where | Profile |
+|---|---|
+| a tab label, `Posts N` or `Comments M` | switch to that tab, like `t` (the active one: nothing) |
+| on Posts: a card or compact row, its `▲` / `▼`, its Save / star | as in the feed: open (marking it read), vote, save / unsave |
+| on Posts: a card's `u/<author>` (the profile's own author) | nothing |
+| on Comments: any cell of an entry, its border included | open it, like `Enter` |
+| the wheel, anywhere | select the next / previous entry, like `j` / `k` |
+| the nav, the header search box, the sidebar, anything else | nothing |
+
+**While the help is open** (feed, post view or profile underneath), the
+tables above don't apply. The wheel scrolls the help 3 lines per notch, clamped like
 its `j`/`k`. A left click inside its box, borders included, does nothing.
 A left click anywhere else closes it and does nothing more: it never votes,
 opens, saves, sorts, toggles the view, switches feeds, enters search or
@@ -1335,10 +1535,13 @@ re-clamps the scroll to the shorter content.
 `App.hits` (`Hits` in `app.rs`): `regions`, a list of `(Rect, Target)` in
 drawing order, and `max_scroll`, the scroll clamp of what the wheel scrolls
 (the help while it is open, else the post view, 0 in the feed). `Target` is
-`Card(i)`, `Vote(i, Vote)` or `Save(i)` with `i` an index into `view` (a
-compact row records the same three), `Sort(Sort)`, `Density` (the view
-switch), `Feed(Feed)`, `Search`, `Comment(CommentPath)`, `Reply(CommentPath)`,
-`CreatePost` (the sidebar's button) or `Help` (the help's box). A click takes the last region containing the cell,
+`Card(i)`, `Vote(i, Vote)`, `Save(i)` or `Author(i)` with `i` an index into
+`view`, or into a profile's Posts on a profile (a compact row records the
+first three), `Sort(Sort)`, `Density` (the view switch), `Feed(Feed)`,
+`Search`, `Comment(CommentPath)`, `Reply(CommentPath)`, `Tab(ProfileTab)`
+(a profile's tab label), `Entry(i)` (a comment entry, by index into the
+Comments tab's list), `CreatePost` (the sidebar's button) or `Help` (the
+help's box). A click takes the last region containing the cell,
 so a card's arrows and Save label, and a compact row's arrows and star,
 recorded after the card or row, win over it.
 
@@ -1350,6 +1553,11 @@ recorded after the card or row, win over it.
   (100 columns and up), on a feed that draws it, and only when its row is
   inside the About box (not cut off on a short terminal). Everything is clipped like the widgets, so a click
   follows the responsive layout, the feed offset and the post-view scroll.
+- `Author` covers exactly the cells of `u/<author>` on the meta row, from
+  `meta_line_and_author`, which builds the row: the same `Line` as before
+  (`meta_line` is its first half), plus the author's columns when the
+  shortening kept the author. It is clipped to the card's text area like
+  the row, so a card clipped above its meta row records none.
 - The arrows are drawn one cell each, where a centered one-cell line goes,
   so the cell recorded is the cell drawn. The Save label's columns come from
   `actions_line`, which builds the row. A compact row's `▲`, `▼` and star
@@ -1365,15 +1573,19 @@ recorded after the card or row, win over it.
   when it is cut off entirely. Collapsed comments have no action row and so
   no `Reply`. The regions are also recorded while the composer is open, for
   the shorter viewport, though no click reaches them.
-- `on_mouse` decides what a target does from the mode: card, sort, view
-  switch, nav, search and `CreatePost` targets only act in the feed,
+- `on_mouse` decides what a target does from the mode: card, author, sort,
+  view switch, nav, search and `CreatePost` targets only act in the feed,
   `Comment` and `Reply` only in the post view (a find active or not: it
-  stays active), and nothing in search mode, the composer, the find bar or
-  the form. `CreatePost` also does nothing on a group feed, where the
-  button isn't drawn: a region left from a frame before a feed change can't
-  open the form. It ignores a target that no longer applies, such as a card
-  index past the end of `view` or a comment hidden under a collapsed
-  ancestor, so a stale region can't break the focus invariants. A submit
+  stays active), `Tab`, `Entry` and the card targets in a profile
+  (`on_profile_click`, the card targets only on Posts and `Entry` only on
+  Comments), and nothing in search mode, the composer, the find bar or the
+  form. `CreatePost` also does nothing on a group feed, where the button
+  isn't drawn, and in a profile, whose About box has no button: a region
+  left from an earlier frame can't open the form. It ignores a target that
+  no longer applies, such as a card index past the end of `view` or of the
+  profile's list, a region from the profile's other tab, or a comment
+  hidden under a collapsed ancestor, so a stale region can't break the
+  focus invariants. A submit
   shifts paths (see Data model), so it drops the last frame's regions
   rather than leave any that name a path from before the insert.
 - The wheel in the post view clamps to `max_scroll` straight away, and the
@@ -1406,8 +1618,11 @@ debug build at that size.
 Your vote on each post and on each comment, each post's `saved`, `hidden`
 and `read` flags and each group's `joined` flag are kept in a small text file
 between runs. Nothing else is: every run starts on Home, Hot, at the top,
-with no query, focus, collapse or toast, the help and the form closed, and
-with the seed's posts and comment trees.
+with no query, focus, collapse or toast, the help and the form closed, no
+profile open, and with the seed's posts and comment trees. Profiles add
+nothing to the file and don't change its format or version: a vote, save
+or read made from a profile, or in a post opened from one, sets the same
+field as from the feed and is saved the same way.
 
 **Your posts and comments are never saved.** The posts and comments you
 write last for the session only (see Non-goals). `items`, the one list of
@@ -1629,7 +1844,9 @@ workit/
                 frame and saving it after the restore, messages on stderr
     app.rs      state, feeds, sorts, voting, saving, hiding, read posts,
                 joining, the Card/Compact toggle, the Create a post form
-                (opening, typing, the group, posting and landing on it), search
+                (opening, typing, the group, posting and landing on it),
+                profiles (their lists, karma, keys, going back, following
+                a submit), search
                 (query parsing, matching, highlight positions), comment focus
                 and collapse, the composer (typing, submitting, inserting your
                 comment and shifting the paths), find in comments (matching,
@@ -1643,7 +1860,8 @@ workit/
                 and its three versions, loading, atomic saving, path selection
     ui.rs       all rendering (cards and compact rows, read titles muted, the
                 view switch, the sidebar's Create Post button, the Create a
-                post form, the composer, the find bar and its highlights,
+                post form, the profile screen and its About box, the
+                composer, the find bar and its highlights,
                 the help overlay and its table, the footer's hint sets),
                 including offset upkeep, post-view and help scroll clamping,
                 revealing the focused comment and recording the click regions
@@ -1651,9 +1869,9 @@ workit/
 
 ## Testing
 
-271 unit tests, run with `cargo test`:
+300 unit tests, run with `cargo test`:
 
-- **`app.rs`** (113), on small custom data sets:
+- **`app.rs`** (130), on small custom data sets and the seed:
   - Home hides unjoined groups, and Popular hides low scores.
   - The exact order for each sort.
   - Feed cycling wraps in both directions, with Saved and then Hidden between
@@ -1890,7 +2108,53 @@ workit/
     - Your post voted on (cleared, flipped, back up), saved, marked unread,
       commented on and replied to, found in, listed in Saved, hidden and
       unhidden, back in its group, and marked read again.
-- **`ui.rs`** (120), rendering into a `TestBackend`:
+  - Profiles, on the seed:
+    - `u` opening the selected author's profile (Posts, at the top, back to
+      the feed) in the Card and Compact views and with a kept search, and
+      doing nothing in an empty feed; in the post view, the post's author
+      with no focus, the focused comment's author, and with a find active,
+      kept with the post view; typed in search, the composer and the find
+      bar, and swallowed by the help (over the feed, the post view and a
+      profile).
+    - A card's `Author` target opening the profile without opening the
+      post or moving the selection, doing nothing on the profile's own
+      card, and a stale one doing nothing.
+    - The lists and karma of `dana_k` (two comments tied at 2h in
+      pre-order), `comms_team` and `oncall_vet` (no posts), and `you`
+      (nothing); a hidden post leaving Posts while its comment and its
+      karma stay.
+    - Karma following votes on the post and a comment (flipped, cleared),
+      nothing re-sorted in the profile or the feed.
+    - Every movement key, clamped, `t` keeping each tab's selection and
+      scroll, the wheel, `PgDn`/`PgUp` by 5, and a profile opening fresh.
+    - `Enter` on a post and on a comment (focused, revealed, nothing
+      collapsed though it was, read), the feed's state untouched even for a
+      post not in the feed; votes, saves, `m` and the find working there;
+      `Esc` unfocusing then going back to the profile, `q` and `Backspace`
+      going back to it.
+    - `a`/`z`/`s`/`m`/`c` with their toasts on Posts, `a` on a comment and
+      `s`/`m` doing nothing on Comments, `v` on both, `?`; an empty tab
+      ignoring `Enter`, `a`, `z`, `s`, `m`, `c`; `u`, `h`, `J`, digits,
+      `Tab`, `[`, `]`, `/`, `r`, `n`, `p`, Space and others doing nothing on
+      both tabs; Ctrl-C quitting.
+    - Going back to the feed exactly (feed, sort, search, `view`,
+      `selected`, `offset`, view) with `Esc`, `q` and `Backspace`; an
+      unsave from the profile keeping the card in Saved until a rebuild;
+      going back to the post view exactly (scroll, focus, collapsed, find),
+      then `Esc` clearing the find, unfocusing and leaving as before.
+    - `u` in a post opened from a profile replacing it fresh, the same
+      author included, with the first return point (the feed or a post
+      view) kept.
+    - A reply in a post opened from dana's profile shifting her selected
+      comment's path, the selection still on it; in u/you's profile, a
+      reply landing before the selected comment in the list, the selection
+      following it to index 1, and the post view the profile came from
+      still focused on the same comment.
+    - Mouse targets in a profile: arrows, Save and cards on Posts, tab
+      labels, entries on Comments, and stale or out-of-place targets
+      (past the end, the other tab's, the feed's, the post view's) doing
+      nothing; with the help open, a click only closing it.
+- **`ui.rs`** (131), rendering into a `TestBackend`:
   - The helpers `compact`, `age`, `wrap` and `truncate`.
   - The frontpage contents.
   - Sidebars hidden at narrow widths.
@@ -2103,7 +2367,8 @@ workit/
       on screen. Tall enough (200×96), no scrolling and no position shown.
     - Each scrolling key, clamped at both ends; `G` storing `u16::MAX` and
       the renderer clamping it so the last row (`Ctrl-C`) is the box's last;
-      `G` then `k` moving at once; the feed never moving.
+      `G` then `k` moving at once; the feed never moving. (The help is now
+      98 lines, so the whole-help checks use 200×110 and 80×110.)
     - The wheel scrolling 3 lines from inside the box and from anywhere
       else, clamped at both ends, in the feed and the post view, the post's
       own scroll untouched.
@@ -2147,11 +2412,14 @@ workit/
       leave out, the form's `Backspace` and `Shift-Tab`, and `C` under Feed;
       each section once; and the footer only ever showing one of those sets,
       walking through the feed, search, the post view, the help, the
-      composer for a reply and a comment, the find bar, an active find and
-      the form.
+      composer for a reply and a comment, the find bar, an active find, the
+      form and a profile's two tabs. The Profile section is listed once,
+      with the keys its sets leave out, and `u` is in the Feed and Post view
+      sections.
     - Every char of the help table and the hint sets (the find bar's, the
-      active find's and the form's included, and the bar's title) one cell wide in
-      ratatui (`↓`, `↑`, `▲`, `▼` and `☆` included), and `▦`/`≡` unused.
+      active find's, the form's and the profile's included, and the bar's
+      title) one cell wide in ratatui (`↓`, `↑`, `▲`, `▼` and `☆` included),
+      and `▦`/`≡` unused.
   - Find in comments, on a post whose title and body mention the phrase,
     with alice's body holding it twice, carol's `jalapeño` twice, fillers,
     and zed's at the bottom:
@@ -2253,7 +2521,56 @@ workit/
     - The form's three boxes' corners on the feed column's edges, and
       `↓/↑ change` right-aligned, at 60, 69, 70, 99, 100, 109 and 110
       columns, with the nav from 70 and the sidebar from 100.
-- **`state.rs`** (38), on in-memory strings and on files in a directory
+  - Profiles:
+    - Both tabs at 80×24 and 110×24 in both views: the header and nav as
+      in the feed, the ` u/dana_k ` box and ` Posts 1   Comments 4 ` with
+      the active tab orange, bold and underlined, the card or the very same
+      compact row as the feed's, the selected card's orange border, the
+      About box (`1.2k post karma`, `708 comment karma`,
+      `1 post · 4 comments`, no Create Post) with Trending below it at 110
+      and no sidebar at 80, each tab's footer set; after `G` on Comments the
+      last entry whole and orange, its post row cut with `…`, and `g`
+      back at the top.
+    - An entry cutting a long body to 2 rows with `…` and coloring a
+      downvote periwinkle.
+    - Both empty-tab messages, with `0 posts · 3 comments` and no card
+      regions.
+    - The About box following a vote, Popular groups skipped at 24 rows,
+      only About at 9 rows, every box at 40.
+    - Every size from 1×1 to 40×12, plus 30×8, 80×5 and 200×4, on both
+      tabs in both views after `G`: no panic, `offset` within `selected`,
+      every region inside the buffer.
+    - The meta row: the exact `Line` (spans and styles) as before for the
+      full, short and minimal forms, `meta_line` the same at every width,
+      and the author's columns spelling `u/dana_k` whenever they exist.
+    - Rendered author clicks: the frame unchanged, a region on exactly the
+      drawn `u/<author>` of every card, its first, second and last cells
+      opening the profile without reading the post, the `·` before it and
+      the blank after it opening the post, `Posted by` opening the post at
+      200 columns, the region count matching the meta rows that show an
+      author at every width from 20 to 120 (some width dropping it), the
+      profile's own author doing nothing, and a stale region after hiding
+      the card doing nothing.
+    - Rendered profile clicks: a tab label (not the gap) switching tabs;
+      the nav, search box, sidebar and footer doing nothing; an entry's
+      border opening its comment focused on screen; `▲`, `☆ Save` and a
+      card acting as in the feed; the wheel moving and clamping the
+      selection with the card on screen; the help's click rule.
+    - The profile's footer sets within 80 columns, a toast replacing them,
+      the help's set over them, the Profile section first in a 67-column
+      help, the `u`, `click u/name` and `click entry` rows, and a post
+      opened from the profile showing the post view's sets.
+    - At 200×24, with the feed scrolled (`offset` above 0 and below
+      `selected`), a click on the first drawn card's `u/<author>` opening
+      that author's profile with `selected` and `offset` untouched, and
+      `Esc`, `q` and `Backspace` each going back to the very same screen.
+    - With `code` kept as a feed search (in dana's title and her
+      comments): the feed highlighting it, then her profile's Posts in
+      both views and her Comments at 80 and 110 columns drawing no
+      highlight, every cell below the header (styles included) the same as
+      her profile with no search, and the feed back with its highlights
+      and the same screen.
+- **`state.rs`** (39), on in-memory strings and on files in a directory
   under the system temp dir that each test creates and removes itself. No
   test reads or writes a real state file or reads `HOME`, `XDG_STATE_HOME`
   or `WORKIT_STATE`:
@@ -2373,6 +2690,11 @@ workit/
     key, and a vote naming a comment under it, matching nothing and
     counting nothing as malformed, your post unchanged, while a seeded
     record in the same file loads; no item ever pointing at your post.
+  - A run that votes, saves and reads through two profiles (one opened
+    from the feed, one from the post view) and a post opened from one,
+    saving a file byte for byte the one the same changes made in the feed
+    save (`workit-state 3`); the next run starting in the feed with no
+    profile and writing it back the same.
 
 Lint with `arc f`, `arc lint` and `arc rust-clippy`. The `arc lint -e extra`
 engine isn't configured for `users/`.

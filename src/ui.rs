@@ -26,6 +26,7 @@ use crate::app::Field;
 use crate::app::Help;
 use crate::app::Hits;
 use crate::app::Mode;
+use crate::app::ProfileTab;
 use crate::app::Query;
 use crate::app::Sort;
 use crate::app::Target;
@@ -162,6 +163,7 @@ pub(crate) fn render(frame: &mut Frame, app: &mut App) {
         }
         Mode::Feed | Mode::Search => render_feed(frame, app, main, &mut hits),
         Mode::Create => render_create(frame, app, main),
+        Mode::Profile => render_profile(frame, app, main, &mut hits),
     }
     // Last, so it covers the body as drawn. Header and footer stay.
     render_help(frame, app, body, &mut hits);
@@ -343,6 +345,32 @@ const CREATE_HINTS: &[Hint] = &[
     ("enter", "post"),
     ("esc", "cancel"),
 ];
+// A profile's own sets, one per tab, so `t` names the tab it goes to. The
+// Posts set is 78 columns: there was room for one of `v view` and `m mark`
+// (8 each), and `v` won, since a profile has no view switch on screen to
+// find it by, while opening a post marks it read anyway. It leaves out
+// `c` (only a toast), as the feed sets do. The Comments set has no `s save`,
+// which does nothing there, and no `v view`: comment entries look the same
+// in both views, so on that tab `v` changes nothing you can see (only the
+// Posts tab and the feed). That makes 59 columns. `?` lists every key.
+const PROFILE_POSTS_HINTS: &[Hint] = &[
+    ("j/k", "move"),
+    ("t", "comments"),
+    ("enter", "open"),
+    ("a/z", "vote"),
+    ("s", "save"),
+    ("v", "view"),
+    ("?", "help"),
+    ("esc", "back"),
+];
+const PROFILE_COMMENTS_HINTS: &[Hint] = &[
+    ("j/k", "move"),
+    ("t", "posts"),
+    ("enter", "open"),
+    ("a/z", "vote"),
+    ("?", "help"),
+    ("esc", "back"),
+];
 
 /// The footer's hint set for the current mode.
 fn hints(app: &App) -> &'static [Hint] {
@@ -361,6 +389,10 @@ fn hints(app: &App) -> &'static [Hint] {
         Mode::Compose { .. } => COMMENT_HINTS,
         Mode::Find { .. } => FIND_BAR_HINTS,
         Mode::Create => CREATE_HINTS,
+        Mode::Profile => match app.profile.as_ref().map(|profile| profile.tab) {
+            Some(ProfileTab::Comments) => PROFILE_COMMENTS_HINTS,
+            _ => PROFILE_POSTS_HINTS,
+        },
     }
 }
 
@@ -405,6 +437,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
 enum Section {
     Feed,
     Post,
+    Profile,
     Search,
     Compose,
     Find,
@@ -421,7 +454,7 @@ type HelpRow = (&'static [&'static str], &'static str);
 /// shows a few of these; a test checks that each footer key is listed here,
 /// in the section for its mode. Keep it in step with PLAN.md's "Key
 /// bindings" and "Mouse".
-const HELP: [(Section, &str, &[HelpRow]); 9] = [
+const HELP: [(Section, &str, &[HelpRow]); 10] = [
     (
         Section::Feed,
         "Feed",
@@ -438,6 +471,7 @@ const HELP: [(Section, &str, &[HelpRow]); 9] = [
             (&["c"], "copy the post's link"),
             (&["C"], "create a post"),
             (&["enter"], "open the post"),
+            (&["u"], "open the author's profile"),
             (&["1-4"], "sort by Hot, New, Top, Rising"),
             (&["Tab"], "next sort"),
             (&["[/]"], "previous / next feed"),
@@ -463,8 +497,36 @@ const HELP: [(Section, &str, &[HelpRow]); 9] = [
             (&["m"], "mark the post read / unread"),
             (&["c"], "copy the post's link"),
             (&["/"], "find in comments, editing an active find"),
-            (&["esc"], "clear the find, unfocus, or back to the feed"),
-            (&["q", "Backspace"], "back to the feed"),
+            (&["u"], "the author's profile: focused comment, or post"),
+            (&["esc"], "clear the find, unfocus, or go back"),
+            (
+                &["q", "Backspace"],
+                "back to the feed, or the profile it came from",
+            ),
+            (&["?"], "this help"),
+        ],
+    ),
+    (
+        Section::Profile,
+        "Profile",
+        &[
+            (
+                &["j/k", "↓/↑"],
+                "select the next / previous post or comment",
+            ),
+            (&["PgDn/PgUp"], "move 5 down / up"),
+            (&["g/G", "Home/End"], "first / last"),
+            (&["t"], "switch between Posts and Comments"),
+            (&["enter"], "open the post, or the comment in its post"),
+            (&["a/z"], "upvote / downvote, again to undo"),
+            (&["s"], "save / unsave the post (Posts tab)"),
+            (&["m"], "mark the post read / unread (Posts tab)"),
+            (&["c"], "copy the link"),
+            (&["v"], "switch between the Card and Compact views"),
+            (
+                &["esc", "q", "Backspace"],
+                "back to where the profile was opened",
+            ),
             (&["?"], "this help"),
         ],
     ),
@@ -522,7 +584,7 @@ const HELP: [(Section, &str, &[HelpRow]); 9] = [
             (&["click post"], "open it, like enter"),
             (&["click ▲/▼"], "vote on it, like a/z"),
             (&["click Save/☆"], "save / unsave it, like s"),
-            (&["click tab"], "sort, like 1-4"),
+            (&["click tab"], "sort like 1-4, or switch a profile's tab"),
             (&["click switch"], "switch the view, like v"),
             (&["click nav"], "go to that feed"),
             (&["click search"], "search, like /"),
@@ -532,6 +594,8 @@ const HELP: [(Section, &str, &[HelpRow]); 9] = [
                 &["click Create"],
                 "the sidebar's button: write a post, like C",
             ),
+            (&["click u/name"], "open that author's profile, on a card"),
+            (&["click entry"], "open a profile's comment in its post"),
             (&["wheel"], "next / previous post, or scroll a post 3 lines"),
         ],
     ),
@@ -597,6 +661,7 @@ fn help_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         Mode::Compose { .. } => Section::Compose,
         Mode::Find { .. } => Section::Find,
         Mode::Create => Section::Create,
+        Mode::Profile => Section::Profile,
     };
     let sections = HELP
         .iter()
@@ -783,10 +848,19 @@ fn render_sidebar(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     // where a centered line goes, so the cells recorded are the cells drawn.
     let button_row = about.len() as u16;
     about.push(Line::raw(""));
-    let about_title = match app.feed {
+    let mut about_title = match app.feed {
         Feed::Group(g) => format!("About w/{}", app.groups[g].name),
         Feed::Home | Feed::Popular | Feed::All | Feed::Saved | Feed::Hidden => app.feed_name(),
     };
+    // A profile has its own About box in place of the feed's, with no button.
+    let mut show_button = true;
+    if app.mode == Mode::Profile
+        && let Some(profile) = &app.profile
+    {
+        about_title = format!("u/{}", profile.author);
+        about = profile_about(app, profile.author, width);
+        show_button = false;
+    }
 
     // Hidden posts are left out here too, so the next one takes the place.
     let mut trending: Vec<&Post> = app.posts.iter().filter(|p| !p.hidden).collect();
@@ -852,7 +926,7 @@ fn render_sidebar(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         let block = section(&title);
         let inner = block.inner(rect);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
-        if i == 0 {
+        if i == 0 && show_button {
             let width = button.chars().count() as u16;
             let x = inner.x + (inner.width / 2).saturating_sub(width / 2);
             let cells =
@@ -869,6 +943,36 @@ fn render_sidebar(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         }
         y += rect.height;
     }
+}
+
+/// A profile's About box: the post and comment karma (the current scores,
+/// your votes and hidden posts included) and how many of each they wrote.
+fn profile_about(app: &App, author: &str, width: usize) -> Vec<Line<'static>> {
+    let karma = app.karma_of(author);
+    let count =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let score = |value: i64, what: &'static str| {
+        Line::from(vec![
+            Span::styled(compact(value), Style::new().bold()),
+            Span::styled(what, Style::new().fg(DIM)),
+        ])
+    };
+    vec![
+        score(karma.post, " post karma"),
+        score(karma.comment, " comment karma"),
+        Line::raw(""),
+        Line::styled(
+            truncate(
+                &format!(
+                    "{} · {}",
+                    count(karma.posts, "post", "posts"),
+                    count(karma.comments, "comment", "comments")
+                ),
+                width,
+            ),
+            Style::new().fg(DIM),
+        ),
+    ]
 }
 
 fn render_feed(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
@@ -991,11 +1095,234 @@ fn render_feed(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         }
         let rect = Rect::new(cards.x, y, cards.width, heights[vi].min(bottom - y));
         hits.regions.push((rect, Target::Card(vi)));
+        let selected = vi == app.selected;
         match app.density {
-            Density::Card => render_card(frame, app, vi, &app.posts[pi], rect, hits),
-            Density::Compact => render_compact_row(frame, app, vi, &app.posts[pi], rect, hits),
+            Density::Card => render_card(frame, app, vi, selected, &app.posts[pi], rect, hits),
+            Density::Compact => {
+                render_compact_row(frame, app, vi, selected, &app.posts[pi], rect, hits)
+            }
         }
         y += heights[vi];
+    }
+}
+
+/// A profile, in place of the feed column: a box titled `u/<name>` holding
+/// the `Posts N   Comments M` tabs, then the active tab's list, which
+/// scrolls like the feed. Posts are cards or compact rows exactly as in the
+/// feed; comments are bordered entries (see `render_entry`). An empty tab
+/// shows a centered message instead.
+fn render_profile(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
+    let (Some(profile), Some(spot)) = (app.profile.clone(), app.profile_spot()) else {
+        return;
+    };
+    let [tabs, list] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
+    let posts = app.profile_posts(profile.author);
+    let comments = app.profile_comments(profile.author);
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(BORDER)
+        .title(Span::styled(
+            format!(" u/{} ", profile.author),
+            Style::new().fg(Color::White).bold(),
+        ));
+    let row = block.inner(tabs);
+    let mut spans = vec![Span::raw(" ")];
+    let mut x = row.x.saturating_add(1);
+    for (tab, label) in [
+        (ProfileTab::Posts, format!("Posts {}", posts.len())),
+        (ProfileTab::Comments, format!("Comments {}", comments.len())),
+    ] {
+        if tab == ProfileTab::Comments {
+            spans.push(Span::raw("   "));
+            x = x.saturating_add(3);
+        }
+        // Drawn the way the active sort tab is.
+        let style = if tab == profile.tab {
+            Style::new()
+                .fg(ORANGE)
+                .bold()
+                .add_modifier(Modifier::UNDERLINED)
+        } else {
+            Style::new().fg(DIM)
+        };
+        let width = label.chars().count() as u16;
+        let rect = Rect::new(x, row.y, width, 1).intersection(row);
+        if !rect.is_empty() {
+            hits.regions.push((rect, Target::Tab(tab)));
+        }
+        x = x.saturating_add(width);
+        spans.push(Span::styled(label, style));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)).block(block), tabs);
+
+    let len = match profile.tab {
+        ProfileTab::Posts => posts.len(),
+        ProfileTab::Comments => comments.len(),
+    };
+    if len == 0 {
+        let (headline, hint) = match profile.tab {
+            ProfileTab::Posts => (
+                format!("u/{} hasn't posted yet", profile.author),
+                "Press t to see their comments",
+            ),
+            ProfileTab::Comments => (
+                format!("u/{} hasn't commented yet", profile.author),
+                "Press t to see their posts",
+            ),
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::raw(""),
+                Line::styled(headline, Style::new().bold()),
+                Line::styled(hint, Style::new().fg(DIM)),
+            ])
+            .centered()
+            .wrap(Wrap { trim: true }),
+            list,
+        );
+        return;
+    }
+
+    let heights: Vec<u16> = match (profile.tab, app.density) {
+        (ProfileTab::Posts, Density::Card) => {
+            let content_width = usize::from(list.width.saturating_sub(VOTE_WIDTH + 4));
+            posts
+                .iter()
+                .map(|&i| card_height(&app.posts[i], content_width))
+                .collect()
+        }
+        (ProfileTab::Posts, Density::Compact) => vec![1; len],
+        (ProfileTab::Comments, _) => {
+            let width = usize::from(list.width.saturating_sub(4));
+            comments
+                .iter()
+                .map(|(i, path)| {
+                    let body = app::comment(&app.posts[*i].comments, path)
+                        .map_or("", |comment| &comment.body);
+                    entry_height(body, width)
+                })
+                .collect()
+        }
+    };
+
+    // Scroll as the feed does: just far enough that the selected entry is
+    // fully visible, never past it.
+    let selected = spot.selected.min(len - 1);
+    let mut offset = spot.offset.min(selected);
+    while offset < selected && heights[offset..=selected].iter().sum::<u16>() > list.height {
+        offset += 1;
+    }
+    if let Some(spot) = app.profile_spot_mut() {
+        spot.selected = selected;
+        spot.offset = offset;
+    }
+
+    let mut y = list.y;
+    for n in offset..len {
+        let bottom = list.bottom();
+        if y >= bottom {
+            break;
+        }
+        let rect = Rect::new(list.x, y, list.width, heights[n].min(bottom - y));
+        let chosen = n == selected;
+        match profile.tab {
+            ProfileTab::Posts => {
+                hits.regions.push((rect, Target::Card(n)));
+                let post = &app.posts[posts[n]];
+                match app.density {
+                    Density::Card => render_card(frame, app, n, chosen, post, rect, hits),
+                    Density::Compact => render_compact_row(frame, app, n, chosen, post, rect, hits),
+                }
+            }
+            ProfileTab::Comments => {
+                hits.regions.push((rect, Target::Entry(n)));
+                let (i, path) = &comments[n];
+                let post = &app.posts[*i];
+                if let Some(comment) = app::comment(&post.comments, path) {
+                    render_entry(frame, app, post, comment, chosen, rect);
+                }
+            }
+        }
+        y += heights[n];
+    }
+}
+
+/// A comment entry's height: its border, the post row, the score row and
+/// the body cut to 2 rows like a card preview.
+fn entry_height(body: &str, width: usize) -> u16 {
+    preview_text(body, width).len() as u16 + 4
+}
+
+/// A comment on a profile's Comments tab, in a bordered box (orange when
+/// selected, like a card): the post it is on, `w/<group> · <title>` cut
+/// with `…`, then `▲ <score> ▼ · <age>`, then the body cut to 2 rows.
+fn render_entry(
+    frame: &mut Frame,
+    app: &App,
+    post: &Post,
+    comment: &Comment,
+    selected: bool,
+    area: Rect,
+) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(if selected { ORANGE } else { BORDER })
+        .padding(Padding::horizontal(1));
+    let width = usize::from(block.inner(area).width);
+
+    let group = format!("w/{}", app.groups[post.group].name);
+    let on = truncate(&format!("{group} · {}", post.title), width);
+    let split = on
+        .char_indices()
+        .nth(group.chars().count())
+        .map_or(on.len(), |(at, _)| at);
+    let (head, tail) = on.split_at(split);
+    let on = Line::from(vec![
+        Span::styled(head.to_owned(), Style::new().fg(Color::White).bold()),
+        Span::styled(tail.to_owned(), Style::new().fg(DIM)),
+    ]);
+
+    let arrow = |vote: Vote, glyph: &'static str, color: Color| {
+        let color = if comment.vote == vote { color } else { DIM };
+        Span::styled(glyph, Style::new().fg(color).bold())
+    };
+    let score = match comment.vote {
+        Vote::None => DIM,
+        vote => vote_color(vote),
+    };
+    let votes = Line::from(vec![
+        arrow(Vote::Up, "▲", ORANGE),
+        Span::styled(
+            format!(" {} ", compact(i64::from(comment.score))),
+            Style::new().fg(score).bold(),
+        ),
+        arrow(Vote::Down, "▼", PERIWINKLE),
+        Span::styled(
+            format!(" · {}", age(comment.hours_ago)),
+            Style::new().fg(DIM),
+        ),
+    ]);
+
+    let lines: Vec<Line> = [on, votes]
+        .into_iter()
+        .chain(
+            preview_text(&comment.body, width)
+                .into_iter()
+                .map(|(row, _)| Line::styled(row, Style::new().fg(Color::Gray))),
+        )
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// Which chars of a card's or compact row's `text` the kept feed search
+/// highlights. None in a profile: the search doesn't filter its lists, so
+/// lighting its terms there would suggest a filter that isn't applied.
+fn card_highlights(app: &App, text: &str) -> Vec<bool> {
+    if app.mode == Mode::Profile {
+        vec![false; text.chars().count()]
+    } else {
+        app.search.highlights(text)
     }
 }
 
@@ -1013,10 +1340,16 @@ fn whole(rows: Vec<String>) -> Vec<(String, usize)> {
 /// Each row comes with how many of its leading chars are body text: all of
 /// them, except in a cut row, which ends with the `…`.
 fn preview(post: &Post, width: usize) -> Vec<(String, usize)> {
-    if post.body.trim().is_empty() {
+    preview_text(&post.body, width)
+}
+
+/// `preview` for any text: a profile's comment entries cut their bodies
+/// the same way.
+fn preview_text(text: &str, width: usize) -> Vec<(String, usize)> {
+    if text.trim().is_empty() {
         return Vec::new();
     }
-    let flat = post.body.replace('\n', " ");
+    let flat = text.replace('\n', " ");
     let mut lines = whole(wrap(&flat, width));
     if lines.len() > PREVIEW_LINES {
         lines.truncate(PREVIEW_LINES);
@@ -1091,6 +1424,17 @@ fn card_height(post: &Post, width: usize) -> u16 {
 /// The group/author/age/flair row, shortened to fit `width`: first "Posted
 /// by" goes, then the author, then the flair, and only then is it truncated.
 fn meta_line(app: &App, post: &Post, width: usize) -> Line<'static> {
+    meta_line_and_author(app, post, width).0
+}
+
+/// `meta_line`, and the columns of `u/<author>` on it (`u/` included), when
+/// it still shows the author. That is what a click on a card's author
+/// hits; `Posted by` isn't part of it.
+fn meta_line_and_author(
+    app: &App,
+    post: &Post,
+    width: usize,
+) -> (Line<'static>, Option<Range<u16>>) {
     let group = format!("w/{}", app.groups[post.group].name);
     let age = age(post.hours_ago);
     let full = format!(" · Posted by u/{} · {age}", post.author);
@@ -1116,15 +1460,23 @@ fn meta_line(app: &App, post: &Post, width: usize) -> Line<'static> {
         Line::from(spans)
     };
 
+    let cells = |text: &str| Line::raw(text.to_owned()).width() as u16;
+    let author = |before: &str| {
+        let start = cells(&group) + cells(before);
+        Some(start..start + cells(&format!("u/{}", post.author)))
+    };
     [
-        build(&full, flair.as_ref()),
-        build(&short, flair.as_ref()),
-        build(&minimal, flair.as_ref()),
-        build(&minimal, None),
+        (build(&full, flair.as_ref()), author(" · Posted by ")),
+        (build(&short, flair.as_ref()), author(" · ")),
+        (build(&minimal, flair.as_ref()), None),
+        (build(&minimal, None), None),
     ]
     .into_iter()
-    .find(|line| line.width() <= width)
-    .unwrap_or_else(|| Line::styled(truncate(&format!("{group}{minimal}"), width), group_style))
+    .find(|(line, _)| line.width() <= width)
+    .unwrap_or_else(|| {
+        let line = Line::styled(truncate(&format!("{group}{minimal}"), width), group_style);
+        (line, None)
+    })
 }
 
 fn flair_color(flair: &str) -> Color {
@@ -1160,16 +1512,17 @@ fn actions_line(post: &Post) -> (Line<'static>, Range<u16>) {
     (Line::from(spans), save_columns)
 }
 
-/// Draws the card for `view[index]`, recording its arrows and Save label.
+/// Draws the card at `index` of its list (`view`, or a profile's Posts),
+/// recording its arrows, its author and its Save label.
 fn render_card(
     frame: &mut Frame,
     app: &App,
     index: usize,
+    selected: bool,
     post: &Post,
     area: Rect,
     hits: &mut Hits,
 ) {
-    let selected = index == app.selected;
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(if selected { ORANGE } else { BORDER });
@@ -1214,16 +1567,17 @@ fn render_card(
     } else {
         Style::new().fg(Color::White).bold()
     };
-    let lines: Vec<Line> = std::iter::once(meta_line(app, post, width))
+    let (meta, author) = meta_line_and_author(app, post, width);
+    let lines: Vec<Line> = std::iter::once(meta)
         .chain(highlight_rows(
             &post.title,
-            &app.search.highlights(&post.title),
+            &card_highlights(app, &post.title),
             whole(wrap(&post.title, width)),
             title_style,
         ))
         .chain(highlight_rows(
             &post.body,
-            &app.search.highlights(&post.body),
+            &card_highlights(app, &post.body),
             preview(post, width),
             Style::new().fg(Color::Gray),
         ))
@@ -1234,6 +1588,14 @@ fn render_card(
         width: content.width.saturating_sub(1),
         ..content
     };
+    // Only the cells of `u/<author>` the meta row draws, when it does.
+    if let Some(columns) = author {
+        let x = text.x.saturating_add(columns.start);
+        let rect = Rect::new(x, text.y, columns.end - columns.start, 1).intersection(text);
+        if !rect.is_empty() {
+            hits.regions.push((rect, Target::Author(index)));
+        }
+    }
     // The action row is the last line, unless the card is clipped above it.
     let y = text.y + lines.len() as u16;
     let save = Rect::new(text.x + save.start, y, save.end - save.start, 1).intersection(text);
@@ -1355,7 +1717,7 @@ fn compact_row(app: &App, post: &Post, selected: bool, width: usize) -> (Line<'s
     };
     let line = highlight_rows(
         &post.title,
-        &app.search.highlights(&post.title),
+        &card_highlights(app, &post.title),
         vec![(shown, from_text)],
         title_style,
     )
@@ -1377,16 +1739,17 @@ fn compact_row(app: &App, post: &Post, selected: bool, width: usize) -> (Line<'s
     (Line::from(clip(spans, width)), cells)
 }
 
-/// Draws the compact row for `view[index]`, recording its arrows and star.
+/// Draws the compact row at `index` of its list (`view`, or a profile's
+/// Posts), recording its arrows and star.
 fn render_compact_row(
     frame: &mut Frame,
     app: &App,
     index: usize,
+    selected: bool,
     post: &Post,
     area: Rect,
     hits: &mut Hits,
 ) {
-    let selected = index == app.selected;
     let (line, cells) = compact_row(app, post, selected, usize::from(area.width));
     let bg = if selected { HIGHLIGHT_BG } else { Color::Reset };
     frame.render_widget(Paragraph::new(line).bg(bg), area);
@@ -1517,7 +1880,7 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
         ..area
     };
     let find = app.find_query();
-    let Some(post) = app.selected_post() else {
+    let Some(post) = app.shown_post() else {
         return;
     };
     let block = Block::bordered()
@@ -1694,7 +2057,7 @@ fn draft_rows(draft: &str, width: usize) -> (Vec<String>, usize) {
 /// (its last rows, so the cursor is always visible) and the char count.
 fn render_composer(frame: &mut Frame, app: &App, area: Rect) {
     let author = app
-        .selected_post()
+        .shown_post()
         .zip(app.thread.focus.as_ref())
         .and_then(|(post, path)| app::comment(&post.comments, path))
         .map(|comment| comment.author);
@@ -3558,7 +3921,7 @@ mod tests {
                     app.karma,
                     app.should_quit
                 ),
-                (&app.draft, &app.find, app.match_toast),
+                (&app.draft, &app.find, app.match_toast, &app.profile),
             )
         )
     }
@@ -4582,6 +4945,7 @@ mod tests {
     #[test]
     fn the_section_for_the_current_mode_comes_first() {
         let others = [
+            "Profile",
             "Search mode",
             "Composer",
             "Find in comments",
@@ -4659,7 +5023,7 @@ mod tests {
         // Tall enough for all of it: no scrolling and no position.
         let mut app = App::new();
         press(&mut app, KeyCode::Char('?'));
-        let buf = buffer(&mut app, 200, 96);
+        let buf = buffer(&mut app, 200, 116);
         assert_eq!(app.hits.as_ref().unwrap().max_scroll, 0);
         let area = help_box(&app).unwrap();
         assert_eq!(area.height, help_text(&app, usize::MAX).len() as u16 + 2);
@@ -4930,7 +5294,7 @@ mod tests {
         assert!(big < small, "{big} < {small}");
         let inner = usize::from(help_box(&app).unwrap().width - 4);
         assert_eq!(usize::from(big), help_text(&app, inner).len() - 44);
-        buffer(&mut app, 80, 96);
+        buffer(&mut app, 80, 116);
         assert_eq!(help_scroll(&app), 0);
         buffer(&mut app, 30, 8);
         assert_eq!(
@@ -5234,7 +5598,7 @@ mod tests {
                 .flat_map(|(keys, _)| keys.iter())
                 .any(|k| *k == key || (key.chars().count() > 1 && k.eq_ignore_ascii_case(key)))
         };
-        let sets: [(&[Hint], Section); 12] = [
+        let sets: [(&[Hint], Section); 14] = [
             (FEED_HINTS, Section::Feed),
             (GROUP_HINTS, Section::Feed),
             (KEPT_SEARCH_HINTS, Section::Feed),
@@ -5247,6 +5611,8 @@ mod tests {
             (FIND_BAR_HINTS, Section::Find),
             (CREATE_HINTS, Section::Create),
             (HELP_HINTS, Section::Help),
+            (PROFILE_POSTS_HINTS, Section::Profile),
+            (PROFILE_COMMENTS_HINTS, Section::Profile),
         ];
         for (set, section) in sets {
             for (key, _) in set {
@@ -5268,10 +5634,16 @@ mod tests {
         // The form's keys the footer leaves out, and how to open it.
         assert!(listed(Section::Create, "Backspace") && listed(Section::Create, "Shift-Tab"));
         assert!(listed(Section::Feed, "C"));
+        // `u` and what the profile's sets leave out are in the help.
+        assert!(listed(Section::Feed, "u") && listed(Section::Post, "u"));
+        for key in ["c", "m", "s", "v", "PgDn/PgUp", "g/G", "q", "Backspace"] {
+            assert!(listed(Section::Profile, key), "{key}");
+        }
         // Each section once.
         for section in [
             Section::Feed,
             Section::Post,
+            Section::Profile,
             Section::Search,
             Section::Compose,
             Section::Find,
@@ -5304,6 +5676,9 @@ mod tests {
             "n?\x1b/zz\x1b\x1b",
             "C?q\x1bCx\n",
             "[[[[[[[",
+            "u",
+            "t?\x1b\nnu",
+            "\x1b\x1b\x1b",
         ] {
             for ch in keys.chars() {
                 press(
@@ -5342,6 +5717,8 @@ mod tests {
             ACTIVE_FIND_HINTS,
             CREATE_HINTS,
             HELP_HINTS,
+            PROFILE_POSTS_HINTS,
+            PROFILE_COMMENTS_HINTS,
         ] {
             for (key, what) in set {
                 texts.extend([*key, *what]);
@@ -7217,5 +7594,680 @@ mod tests {
                 "{why}: the nav"
             );
         }
+    }
+
+    // ---- Profiles ----
+
+    const PROFILE_POSTS_FOOTER: &str =
+        " j/k move  t comments  enter open  a/z vote  s save  v view  ? help  esc back";
+    const PROFILE_COMMENTS_FOOTER: &str =
+        " j/k move  t posts  enter open  a/z vote  ? help  esc back";
+
+    fn footer_of(buf: &Buffer) -> String {
+        rows(buf).last().expect("rows").trim_end().to_owned()
+    }
+
+    fn profile_spot(app: &App) -> app::Spot {
+        app.profile_spot().expect("a profile is open")
+    }
+
+    /// The profile of the author of the post whose title starts with `title`,
+    /// opened from the feed with a search for it.
+    fn profile_of(title: &str) -> App {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char(']'));
+        press(&mut app, KeyCode::Char(']'));
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, &format!("\"{title}\""));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.view.len(), 1, "{title}");
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(app.mode, Mode::Profile);
+        app
+    }
+
+    #[test]
+    fn the_profile_draws_both_tabs_in_both_views_at_80_and_110() {
+        for width in [80, 110] {
+            for density in [Density::Card, Density::Compact] {
+                let mut app = App::new();
+                if density == Density::Compact {
+                    press(&mut app, KeyCode::Char('v'));
+                }
+                let feed = buffer(&mut app, width, 24);
+                press(&mut app, KeyCode::Char('u'));
+                let buf = buffer(&mut app, width, 24);
+                let why = format!("{width} {density:?}");
+                let (shown, before) = (rows(&buf), rows(&feed));
+                assert_eq!(shown[..3], before[..3], "{why}: the header stays");
+                let from = |row: &str, x: usize| row.chars().skip(x).collect::<String>();
+                let upto = |row: &str, x: usize| row.chars().take(x).collect::<String>();
+                assert_eq!(
+                    upto(&shown[3], 22),
+                    upto(&before[3], 22),
+                    "{why}: the nav stays"
+                );
+                assert_eq!(find(&buf, "╭ u/dana_k ─"), (22, 3), "{why}");
+                assert_eq!(find(&buf, " Posts 1   Comments 4 "), (23, 4), "{why}");
+                // The active tab looks like the active sort tab.
+                let active = &buf[(24, 4)];
+                assert_eq!(active.fg, ORANGE, "{why}");
+                assert!(
+                    active
+                        .modifier
+                        .contains(Modifier::BOLD | Modifier::UNDERLINED)
+                );
+                assert_eq!(buf[(34, 4)].fg, DIM, "{why}: Comments");
+                assert_eq!(footer_of(&buf), PROFILE_POSTS_FOOTER, "{why}");
+                assert!(PROFILE_POSTS_FOOTER.chars().count() < 80);
+                match density {
+                    Density::Card => {
+                        find(&buf, "w/Engineering · u/dana_k · 3h ago");
+                        find(&buf, "▤ 194 Comments");
+                        // The selected card's border is orange.
+                        assert_eq!(buf[(22, 6)].fg, ORANGE, "{why}");
+                    }
+                    Density::Compact => {
+                        let (x, y) = find(&buf, "We deleted 40k");
+                        assert_eq!((x, y), (35, 6), "{why}: as in the feed");
+                        assert_eq!(buf[(x, y)].bg, HIGHLIGHT_BG, "{why}: selected");
+                        let (_, w) = main_column(width);
+                        let row =
+                            |r: &str| from(r, 22).chars().take(usize::from(w)).collect::<String>();
+                        assert_eq!(row(&shown[6]), row(&before[6]), "{why}: the same row");
+                    }
+                }
+                if width == 110 {
+                    assert_eq!(find(&buf, "╭ u/dana_k ──"), (22, 3));
+                    assert_eq!(find_all(&buf, "╭ u/dana_k ─")[1], (78, 3), "the About box");
+                    find(&buf, "1.2k post karma");
+                    find(&buf, "708 comment karma");
+                    find(&buf, "1 post · 4 comments");
+                    find(&buf, "╭ Trending today");
+                    assert!(!rows(&buf).join("\n").contains("Create Post"));
+                } else {
+                    assert!(!rows(&buf).join("\n").contains("post karma"));
+                }
+
+                // The Comments tab, its last entry selected and whole.
+                press(&mut app, KeyCode::Char('t'));
+                press(&mut app, KeyCode::Char('G'));
+                let buf = buffer(&mut app, width, 24);
+                assert_eq!(footer_of(&buf), PROFILE_COMMENTS_FOOTER, "{why}");
+                assert_eq!(buf[(34, 4)].fg, ORANGE, "{why}: Comments active");
+                assert_eq!(buf[(24, 4)].fg, DIM, "{why}");
+                let spot = profile_spot(&app);
+                assert_eq!(spot.selected, 3);
+                assert!(spot.offset > 0 && spot.offset <= 3, "{why}: {spot:?}");
+                let (x, y) = find(&buf, "Nondeterminism: the gift that keeps on giving.");
+                assert_eq!(buf[(22, y - 2)].symbol(), "│");
+                assert_eq!(buf[(22, y - 3)].symbol(), "╭");
+                assert_eq!(buf[(22, y - 3)].fg, ORANGE, "{why}: selected");
+                assert_eq!(buf[(22, y + 1)].symbol(), "╰", "{why}: whole");
+                assert!(y + 1 < 23, "{why}");
+                assert_eq!(x, 24);
+                let (_, top) = find(&buf, "▲ 230 ▼ · 21h ago");
+                assert_eq!(top, y - 1);
+                find(&buf, "w/Engineering · This test has failed 1 in 300 runs");
+                assert!(rows(&buf)[usize::from(y - 2)].contains('…'), "{why}: cut");
+
+                press(&mut app, KeyCode::Char('g'));
+                let buf = buffer(&mut app, width, 24);
+                let (_, y) = find(&buf, "Next goal: delete the code that deletes the code.");
+                assert_eq!(y, 9, "{why}: back at the top");
+                assert_eq!(find(&buf, "▲ 120 ▼ · 2h ago").1, 8);
+                assert_eq!(buf[(22, 6)].fg, ORANGE, "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_entry_cuts_its_body_to_two_rows_and_shows_the_vote() {
+        let mut app = profile_of("Postmortem of the week");
+        let author = app.profile.as_ref().unwrap().author;
+        assert_eq!(author, "postmortem_pat");
+        // Give them a long comment, voted down.
+        let long = "word ".repeat(60);
+        app.posts[0].comments[0].replies.push(data::Comment {
+            author,
+            body: long.into(),
+            score: 5,
+            hours_ago: 1,
+            replies: Vec::new(),
+            vote: Vote::Down,
+            mine: false,
+        });
+        press(&mut app, KeyCode::Char('t'));
+        let buf = buffer(&mut app, 80, 24);
+        let (x, y) = find(&buf, "▲ 5 ▼ · 1h ago");
+        assert_eq!(buf[(x + 4, y)].fg, PERIWINKLE, "the down arrow");
+        assert_eq!(buf[(x + 2, y)].fg, PERIWINKLE, "the score");
+        assert_eq!(buf[(x, y)].fg, DIM, "the up arrow");
+        let rows = rows(&buf);
+        assert!(rows[usize::from(y + 1)].contains("word word"));
+        assert!(
+            rows[usize::from(y + 2)].trim_end().ends_with("… │"),
+            "{}",
+            rows[usize::from(y + 2)]
+        );
+        assert!(rows[usize::from(y + 3)].contains('╰'), "two rows only");
+    }
+
+    #[test]
+    fn empty_profile_tabs_show_a_message() {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "first oncall");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('u'));
+        let buf = buffer(&mut app, 110, 24);
+        find(&buf, " Posts 0   Comments 3 ");
+        let (_, y) = find(&buf, "u/oncall_vet hasn't posted yet");
+        let (_, below) = find(&buf, "Press t to see their comments");
+        assert_eq!((y, below), (7, 8));
+        find(&buf, "0 post karma");
+        find(&buf, "1.2k comment karma");
+        find(&buf, "0 posts · 3 comments");
+        assert_eq!(
+            app.hits
+                .as_ref()
+                .unwrap()
+                .regions
+                .iter()
+                .filter(|(_, t)| matches!(t, Target::Card(_)))
+                .count(),
+            0
+        );
+
+        let app = App::new();
+        let author = app
+            .posts
+            .iter()
+            .map(|p| p.author)
+            .find(|a| app.profile_comments(a).is_empty())
+            .expect("someone posted without commenting");
+        let title = app
+            .posts
+            .iter()
+            .find(|p| p.author == author)
+            .unwrap()
+            .title
+            .to_string();
+        let mut app = profile_of(&title);
+        press(&mut app, KeyCode::Char('t'));
+        let buf = buffer(&mut app, 80, 24);
+        find(&buf, &format!("u/{author} hasn't commented yet"));
+        find(&buf, "Press t to see their posts");
+        assert_eq!(footer_of(&buf), PROFILE_COMMENTS_FOOTER);
+    }
+
+    #[test]
+    fn the_about_box_follows_votes_and_the_sidebar_still_stacks() {
+        let mut app = profile_of("New building opens");
+        let buf = buffer(&mut app, 110, 24);
+        find(&buf, "3.5k post karma");
+        find(&buf, "300 comment karma");
+        find(&buf, "2 posts · 1 comment");
+        // Stacked as on the feed: Trending fits at 24 rows, Popular groups
+        // doesn't.
+        find(&buf, "╭ Trending today");
+        assert!(find_all(&buf, "Popular groups").is_empty());
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('a'));
+        let buf = buffer(&mut app, 110, 24);
+        find(&buf, "301 comment karma");
+        find(&buf, "▲ 301 ▼ · 1d ago");
+        assert_eq!(
+            buf[(find(&buf, "▲ 301 ▼").0, find(&buf, "▲ 301 ▼").1)].fg,
+            ORANGE
+        );
+        // Short: only the About box, clipped at the bottom.
+        let buf = buffer(&mut app, 110, 9);
+        find(&buf, "╭ u/comms_team ──");
+        assert!(find_all(&buf, "Trending").is_empty());
+        // Tall: every box.
+        let buf = buffer(&mut app, 110, 40);
+        find(&buf, "Popular groups");
+    }
+
+    #[test]
+    fn the_profile_draws_inside_tiny_terminals() {
+        for (tab, density) in [
+            ("", Density::Card),
+            ("", Density::Compact),
+            ("t", Density::Card),
+            ("t", Density::Compact),
+        ] {
+            let mut app = App::new();
+            if density == Density::Compact {
+                press(&mut app, KeyCode::Char('v'));
+            }
+            press(&mut app, KeyCode::Char('u'));
+            type_str(&mut app, tab);
+            press(&mut app, KeyCode::Char('G'));
+            for (width, height) in (1..=40).flat_map(|w| (1..=12).map(move |h| (w, h))).chain([
+                (30, 8),
+                (1, 1),
+                (80, 5),
+                (200, 4),
+            ]) {
+                let buf = buffer(&mut app, width, height);
+                let spot = profile_spot(&app);
+                assert!(spot.offset <= spot.selected, "{width}x{height}");
+                for (rect, _) in &app.hits.as_ref().unwrap().regions {
+                    assert!(
+                        buf.area.contains(rect.as_position()) || rect.is_empty(),
+                        "{width}x{height} {rect:?}"
+                    );
+                    assert!(
+                        rect.right() <= width && rect.bottom() <= height,
+                        "{width}x{height} {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_meta_row_renders_exactly_as_before_and_records_the_authors_cells() {
+        let app = App::new();
+        let post = &app.posts[0];
+        let dim = Style::new().fg(DIM);
+        let group = Style::new().fg(Color::White).bold();
+        let flair = [
+            Span::raw("  "),
+            Span::styled(
+                " Win ",
+                Style::new().fg(Color::Black).bg(flair_color("Win")),
+            ),
+        ];
+        let expected = |byline: &str, flair: &[Span<'static>]| {
+            let mut spans = vec![
+                Span::styled("w/Engineering", group),
+                Span::styled(byline.to_owned(), dim),
+            ];
+            spans.extend(flair.iter().cloned());
+            Line::from(spans)
+        };
+        assert_eq!(
+            meta_line_and_author(&app, post, 80),
+            (
+                expected(" · Posted by u/dana_k · 3h ago", &flair),
+                Some(26..34)
+            )
+        );
+        assert_eq!(
+            meta_line_and_author(&app, post, 40),
+            (expected(" · u/dana_k · 3h ago", &flair), Some(16..24))
+        );
+        assert_eq!(
+            meta_line_and_author(&app, post, 30),
+            (expected(" · 3h ago", &flair), None)
+        );
+        assert_eq!(
+            meta_line_and_author(&app, post, 22),
+            (expected(" · 3h ago", &[]), None)
+        );
+        // At every width the author's columns are exactly `u/dana_k` on the
+        // line, and the line is `meta_line`'s.
+        for width in 0..100 {
+            let (line, author) = meta_line_and_author(&app, post, width);
+            assert_eq!(line, meta_line(&app, post, width));
+            let text: Vec<char> = line.to_string().chars().collect();
+            match author {
+                Some(columns) => {
+                    let cells: String = text[usize::from(columns.start)..usize::from(columns.end)]
+                        .iter()
+                        .collect();
+                    assert_eq!(cells, "u/dana_k", "{width}");
+                }
+                None => assert!(!line.to_string().contains("u/dana_k"), "{width}"),
+            }
+        }
+    }
+
+    fn author_regions(app: &App) -> Vec<(Rect, usize)> {
+        app.hits
+            .as_ref()
+            .unwrap()
+            .regions
+            .iter()
+            .filter_map(|(rect, target)| match target {
+                Target::Author(i) => Some((*rect, *i)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn clicking_a_cards_author_opens_the_profile_and_not_the_post() {
+        let mut app = App::new();
+        let closed = screen(&mut app, 110, 24);
+        let buf = buffer(&mut app, 110, 24);
+        assert_eq!(rows(&buf).join("\n"), closed, "nothing new is drawn");
+        let (x, y) = find(&buf, "u/dana_k");
+        assert_eq!(author_regions(&app)[0], (Rect::new(x, y, 8, 1), 0));
+        // Every card on screen has one, on its own meta row.
+        for (rect, i) in author_regions(&app) {
+            let author = app.posts[app.view[i]].author;
+            assert_eq!(cut(&buf, rect.x, rect.width, rect.y), format!("u/{author}"));
+        }
+        // The `·` before the name and the blank after open the post.
+        click(&mut app, (x - 2, y));
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        press(&mut app, KeyCode::Esc);
+        app.posts[0].read = false;
+        buffer(&mut app, 110, 24);
+        click(&mut app, (x + 8, y));
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        press(&mut app, KeyCode::Esc);
+        app.posts[0].read = false;
+        for at in [x, x + 1, x + 7] {
+            buffer(&mut app, 110, 24);
+            click(&mut app, (at, y));
+            assert_eq!(app.mode, Mode::Profile, "{at}");
+            assert_eq!(app.profile.as_ref().unwrap().author, "dana_k");
+            assert!(!app.posts[0].read, "not opened");
+            // On the profile's own card, it does nothing.
+            let buf = buffer(&mut app, 110, 24);
+            let (px, py) = find(&buf, "u/dana_k · 3h");
+            let before = state(&app);
+            click(&mut app, (px, py));
+            assert_eq!(state(&app), before);
+            press(&mut app, KeyCode::Esc);
+        }
+
+        // `Posted by` doesn't count: wide enough to show it.
+        let mut app = App::new();
+        let buf = buffer(&mut app, 200, 30);
+        let (x, y) = find(&buf, "Posted by u/dana_k");
+        assert_eq!(author_regions(&app)[0].0, Rect::new(x + 10, y, 8, 1));
+        click(&mut app, (x, y));
+        assert_eq!(app.mode, Mode::Post { scroll: 0 }, "opens the post");
+
+        // No region where the row drops the author.
+        let mut dropped = 0;
+        for width in 20..=120 {
+            let mut app = App::new();
+            let buf = buffer(&mut app, width, 30);
+            let rows_shown = rows(&buf);
+            // Below the header, which shows `u/you`, only meta rows name a user.
+            let with_author = rows_shown
+                .iter()
+                .skip(3)
+                .filter(|r| r.contains("u/"))
+                .count();
+            assert_eq!(author_regions(&app).len(), with_author, "{width}");
+            if with_author == 0
+                && rows_shown
+                    .iter()
+                    .any(|r| r.contains("w/Engineering · 3h ago"))
+            {
+                dropped += 1;
+            }
+        }
+        assert!(dropped > 0, "some width drops the author");
+
+        // A stale region does nothing: hide the only card of a search and
+        // click where its author was before the next frame.
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "u/dana");
+        press(&mut app, KeyCode::Enter);
+        buffer(&mut app, 110, 24);
+        let (rect, i) = *author_regions(&app).last().unwrap();
+        assert_eq!(i, 0);
+        press(&mut app, KeyCode::Char('h'));
+        assert!(app.view.is_empty());
+        let before = state(&app);
+        click(&mut app, (rect.x, rect.y));
+        assert_eq!(
+            state(&app).replace("Some(\"Post hidden\")", "None"),
+            before.replace("Some(\"Post hidden\")", "None")
+        );
+        assert_eq!(app.mode, Mode::Feed);
+        assert_eq!(app.profile, None);
+    }
+
+    #[test]
+    fn the_mouse_in_a_profile_hits_what_it_draws() {
+        let mut app = profile_of("New building opens");
+        let buf = buffer(&mut app, 110, 24);
+        let (x, y) = find(&buf, "Comments 1");
+        // The gap between the labels does nothing; the label switches.
+        let before = state(&app);
+        click(&mut app, (x - 2, y));
+        assert_eq!(state(&app), before);
+        click(&mut app, (x + 9, y));
+        assert_eq!(app.profile.as_ref().unwrap().tab, ProfileTab::Comments);
+        let buf = buffer(&mut app, 110, 24);
+        assert_eq!(footer_of(&buf), PROFILE_COMMENTS_FOOTER);
+        // Nav, search box and sidebar do nothing.
+        for at in [(5, 4), (30, 1), (90, 5), (5, 23)] {
+            let before = state(&app);
+            click(&mut app, at);
+            assert_eq!(state(&app), before, "{at:?}");
+        }
+        // Anywhere on an entry opens it, the border included.
+        let (_, body) = find(&buf, "No.");
+        click(&mut app, (22, body + 1));
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert_eq!(
+            app.shown_post().unwrap().title,
+            "New building opens Monday: here's everything you need to know"
+        );
+        let buf = buffer(&mut app, 110, 24);
+        let (hx, header) = find(&buf, "u/comms_team · 1d ago");
+        assert_eq!(buf[(hx, header)].bg, HIGHLIGHT_BG, "focused and on screen");
+        press(&mut app, KeyCode::Char('q'));
+        let buf = buffer(&mut app, 110, 24);
+        let (x, y) = find(&buf, "Posts 2");
+        click(&mut app, (x, y));
+        assert_eq!(app.profile.as_ref().unwrap().tab, ProfileTab::Posts);
+
+        // Posts: arrows, Save and the card, as in the feed.
+        let buf = buffer(&mut app, 110, 24);
+        let up = find_all(&buf, "▲")
+            .into_iter()
+            .find(|&(x, _)| x < 78)
+            .expect("an arrow");
+        click(&mut app, up);
+        let hackathon = app.profile_posts("comms_team")[0];
+        assert_eq!(app.posts[hackathon].vote, Vote::Up);
+        buffer(&mut app, 110, 24);
+        let save = find_all(&buffer(&mut app, 110, 24), "☆ Save")
+            .into_iter()
+            .find(|&(x, _)| x > 22)
+            .expect("the card's Save");
+        click(&mut app, save);
+        assert!(app.posts[hackathon].saved);
+        assert_eq!(app.mode, Mode::Profile);
+        buffer(&mut app, 110, 24);
+        click(&mut app, (40, 8));
+        assert_eq!(app.shown_index(), Some(hackathon));
+        assert!(app.posts[hackathon].read);
+        press(&mut app, KeyCode::Esc);
+
+        // The wheel moves the selection, kept on screen.
+        buffer(&mut app, 110, 24);
+        mouse(&mut app, MouseEventKind::ScrollDown, (5, 20));
+        assert_eq!(profile_spot(&app).selected, 1);
+        let buf = buffer(&mut app, 110, 24);
+        let (_, y) = find(&buf, "New building opens Monday");
+        assert_eq!(buf[(22, y - 2)].fg, ORANGE, "the second card, selected");
+        mouse(&mut app, MouseEventKind::ScrollDown, (5, 20));
+        assert_eq!(profile_spot(&app).selected, 1, "clamped");
+        mouse(&mut app, MouseEventKind::ScrollUp, (5, 20));
+        assert_eq!(profile_spot(&app).selected, 0);
+
+        // The help's rules while it is open.
+        press(&mut app, KeyCode::Char('?'));
+        buffer(&mut app, 110, 24);
+        let before = state(&app);
+        click(&mut app, (1, 23));
+        assert_eq!(app.help, None, "a click outside closes it");
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(state(&app).replace("hits", ""), before.replace("hits", ""));
+    }
+
+    #[test]
+    fn the_profile_footer_sets_and_its_help_section() {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('u'));
+        for set in [PROFILE_POSTS_HINTS, PROFILE_COMMENTS_HINTS] {
+            let width: usize = set
+                .iter()
+                .map(|(key, what)| key.chars().count() + what.chars().count() + 3)
+                .sum();
+            assert!(width <= 80, "{width}");
+        }
+        assert_eq!(footer_of(&buffer(&mut app, 80, 24)), PROFILE_POSTS_FOOTER);
+        press(&mut app, KeyCode::Char('c'));
+        assert_eq!(
+            footer_of(&buffer(&mut app, 80, 24)),
+            " ✔ Link copied to clipboard!"
+        );
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(
+            footer_of(&buffer(&mut app, 80, 24)),
+            PROFILE_COMMENTS_FOOTER
+        );
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(footer_of(&buffer(&mut app, 80, 24)), HELP_FOOTER);
+        assert_eq!(headings(&app)[..3], ["Profile", "Feed", "Post view"]);
+        let text = help_text(&app, usize::MAX);
+        assert!(
+            text.iter()
+                .any(|l| l.starts_with("  t ") && l.ends_with("switch between Posts and Comments"))
+        );
+        let buf = buffer(&mut app, 80, 24);
+        let area = help_box(&app).unwrap();
+        assert_eq!(area.width, 67, "no wider than before");
+        assert_eq!(help_rows(&buf, area)[0].trim_end(), "Profile");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(
+            footer_of(&buffer(&mut app, 80, 24)),
+            PROFILE_COMMENTS_FOOTER
+        );
+
+        // `u` in the Feed and Post view sections, and the new clicks.
+        let row = |section: &str, key: &str| {
+            text.iter()
+                .skip_while(|l| l.as_str() != section)
+                .take_while(|l| !l.is_empty())
+                .any(|l| l.starts_with(&format!("  {key} ")))
+        };
+        assert!(row("Feed", "u") && row("Post view", "u"));
+        assert!(row("Mouse", "click u/name") && row("Mouse", "click entry"));
+        // A post opened from the profile shows the post view's sets.
+        press(&mut app, KeyCode::Enter);
+        let buf = buffer(&mut app, 80, 24);
+        assert_eq!(
+            footer_of(&buf),
+            " n/p comments  / find  a/z vote comment  enter collapse  ? help  esc unfocus"
+        );
+    }
+
+    #[test]
+    fn going_back_from_an_author_click_restores_the_feed_as_before_the_click() {
+        // Compact rows show no author, so this is the Card view's. At 200
+        // columns every meta row keeps its author.
+        let (width, height) = (200, 24);
+        let mut app = App::new();
+        // Scroll the feed so `offset` isn't 0, with the selected card not
+        // the first one drawn.
+        while app.offset == 0 || app.offset == app.selected {
+            press(&mut app, KeyCode::Char('j'));
+            buffer(&mut app, width, height);
+            assert!(app.selected < 10, "scrolls within 10 posts");
+        }
+        let before = buffer(&mut app, width, height);
+        let (selected, offset) = (app.selected, app.offset);
+        // Another card's author: the first card drawn.
+        let (rect, i) = author_regions(&app)
+            .into_iter()
+            .find(|&(_, i)| i != selected)
+            .expect("another card's author is drawn");
+        assert_eq!(i, offset);
+        let author = app.posts[app.view[i]].author;
+        assert_ne!(author, app.selected_post().unwrap().author);
+        click(&mut app, (rect.x, rect.y));
+        assert_eq!(app.mode, Mode::Profile);
+        assert_eq!(app.profile.as_ref().unwrap().author, author);
+        assert_eq!((app.selected, app.offset), (selected, offset), "untouched");
+        buffer(&mut app, width, height);
+        for back in [KeyCode::Esc, KeyCode::Char('q'), KeyCode::Backspace] {
+            press(&mut app, back);
+            let after = buffer(&mut app, width, height);
+            assert_eq!((app.selected, app.offset), (selected, offset), "{back:?}");
+            assert_eq!(after, before, "{back:?}: the same screen");
+            click(&mut app, (rect.x, rect.y));
+            assert_eq!(app.mode, Mode::Profile, "{back:?}");
+            buffer(&mut app, width, height);
+        }
+    }
+
+    fn highlighted_cells(buf: &Buffer, from_row: u16) -> usize {
+        (from_row..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| is_hit(buf, x, y))
+            .count()
+    }
+
+    #[test]
+    fn a_profile_draws_no_search_highlights() {
+        // `code` is in dana's title and in two of her comments.
+        let mut searched = App::new();
+        press(&mut searched, KeyCode::Char('/'));
+        type_str(&mut searched, "code");
+        press(&mut searched, KeyCode::Enter);
+        assert_eq!(
+            searched.selected_post().unwrap().author,
+            "dana_k",
+            "her post is first"
+        );
+        let feed = buffer(&mut searched, 110, 24);
+        assert!(highlighted_cells(&feed, 3) > 0, "the feed highlights");
+
+        let mut plain = App::new();
+        press(&mut searched, KeyCode::Char('u'));
+        press(&mut plain, KeyCode::Char('u'));
+        for (keys, why) in [
+            ("", "Posts, Card"),
+            ("v", "Posts, Compact"),
+            ("t", "Comments"),
+        ] {
+            type_str(&mut searched, keys);
+            type_str(&mut plain, keys);
+            for width in [80, 110] {
+                let with = buffer(&mut searched, width, 24);
+                let without = buffer(&mut plain, width, 24);
+                assert_eq!(highlighted_cells(&with, 0), 0, "{why} {width}");
+                // Below the header, which shows the kept query, the screen
+                // is exactly the one with no search, styles included.
+                let below = |buf: &Buffer| {
+                    (3..24)
+                        .flat_map(|y| (0..width).map(move |x| (x, y)))
+                        .map(|(x, y)| buf[(x, y)].clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(below(&with), below(&without), "{why} {width}");
+            }
+        }
+        // `code` really is on screen in the Comments tab.
+        let buf = buffer(&mut searched, 110, 24);
+        find(&buf, "delete the code that deletes the code.");
+
+        // The feed highlights again when you go back, the search kept.
+        press(&mut searched, KeyCode::Char('t'));
+        press(&mut searched, KeyCode::Char('v'));
+        press(&mut searched, KeyCode::Esc);
+        assert_eq!(searched.mode, Mode::Feed);
+        assert_eq!(searched.query, "code");
+        let back = buffer(&mut searched, 110, 24);
+        assert!(highlighted_cells(&back, 3) > 0);
+        assert_eq!(back, feed, "the same feed screen");
     }
 }

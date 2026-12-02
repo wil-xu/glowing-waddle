@@ -103,6 +103,9 @@ pub(crate) enum Mode {
     /// `selected`, `offset`, view) is left alone, so Esc goes back to it as
     /// it was.
     Create,
+    /// A user's profile, in place of the feed column. Its state is in
+    /// `App.profile`.
+    Profile,
 }
 
 /// Which field of the Create a post form has the focus.
@@ -124,6 +127,69 @@ pub(crate) struct PostForm {
     /// Raw as typed, at most `MAX_BODY_CHARS` chars. Optional.
     pub body: String,
     pub field: Field,
+}
+
+/// A profile's two lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileTab {
+    Posts,
+    Comments,
+}
+
+/// Where a profile's list is: the selected entry and the first one drawn,
+/// both indices into the tab's list. The renderer maintains `offset`, as it
+/// does `App.offset` for the feed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Spot {
+    pub selected: usize,
+    pub offset: usize,
+}
+
+/// Where going back from a profile lands: the feed, which nothing in the
+/// profile touches, or the post view it was opened from, kept whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Feed,
+    Post {
+        scroll: u16,
+        thread: Thread,
+        find: Option<Find>,
+    },
+}
+
+/// A user's profile, while it is open or a post opened from it is. Session
+/// state only: never saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Profile {
+    pub author: &'static str,
+    pub tab: ProfileTab,
+    pub posts: Spot,
+    pub comments: Spot,
+    /// The one return point. `u` in a post opened from the profile replaces
+    /// the profile but keeps it.
+    pub origin: Origin,
+    /// The post opened from the profile (an index into `App.posts`), while
+    /// the post view shows it. `None` on the profile itself.
+    pub open: Option<usize>,
+}
+
+/// An entry of a profile's list: a post, by index into `App.posts`, or a
+/// comment, by its post's index and its path in that post's tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Post(usize),
+    Comment(usize, CommentPath),
+}
+
+/// A profile's karma: the current scores (your votes included) of all of
+/// the author's posts, hidden ones included, and of all of their comments,
+/// and how many of each there are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Karma {
+    pub post: i64,
+    pub comment: i64,
+    pub posts: usize,
+    pub comments: usize,
 }
 
 /// The `?` help overlay, while it is open. It sits on top of whatever mode
@@ -288,26 +354,30 @@ impl Thread {
     /// before the insert. Paths elsewhere in the tree (ancestors of `at`,
     /// earlier siblings and their descendants, other branches) don't change.
     fn make_room(&mut self, at: &[usize]) {
-        let Some((&index, parent)) = at.split_last() else {
-            return;
-        };
-        let depth = parent.len();
-        let shift = |path: &mut CommentPath| {
-            if path.len() > depth && path[..depth] == *parent && path[depth] >= index {
-                path[depth] += 1;
-            }
-        };
         self.collapsed = self
             .collapsed
             .drain()
             .map(|mut path| {
-                shift(&mut path);
+                shift(&mut path, at);
                 path
             })
             .collect();
         if let Some(focus) = &mut self.focus {
-            shift(focus);
+            shift(focus, at);
         }
+    }
+}
+
+/// Shifts `path` for a comment inserted at `at`: when it names a sibling
+/// from index `at.last()` on, or a descendant of one, that index goes up by
+/// one. Every other path stays.
+fn shift(path: &mut CommentPath, at: &[usize]) {
+    let Some((&index, parent)) = at.split_last() else {
+        return;
+    };
+    let depth = parent.len();
+    if path.len() > depth && path[..depth] == *parent && path[depth] >= index {
+        path[depth] += 1;
     }
 }
 
@@ -339,6 +409,13 @@ pub(crate) enum Target {
     /// The right sidebar's "Create Post" button, exactly its drawn cells.
     /// Only drawn on Home, Popular, All, Saved and Hidden.
     CreatePost,
+    /// The drawn cells of `u/<author>` on a card's meta row, by index into
+    /// the list the card is in (`view`, or a profile's Posts).
+    Author(usize),
+    /// A tab label on a profile: `Posts N` or `Comments M`.
+    Tab(ProfileTab),
+    /// A comment entry on a profile's Comments tab, by index into that list.
+    Entry(usize),
 }
 
 /// What the most recent frame drew where, written by the renderer on every
@@ -437,6 +514,9 @@ pub(crate) struct App {
     /// The `Match k of N` toast after `n`/`p` with a find active. A toast
     /// like `status` (which only holds fixed strings), cleared with it.
     pub match_toast: Option<(usize, usize)>,
+    /// The open profile, also while a post opened from it is shown. `None`
+    /// otherwise. Session state only.
+    pub profile: Option<Profile>,
     pub karma: u32,
     pub should_quit: bool,
 }
@@ -662,6 +742,7 @@ impl App {
             form: PostForm::default(),
             status: None,
             match_toast: None,
+            profile: None,
             karma: 1_337,
             should_quit: false,
         };
@@ -671,6 +752,130 @@ impl App {
 
     pub(crate) fn selected_post(&self) -> Option<&Post> {
         self.view.get(self.selected).map(|&i| &self.posts[i])
+    }
+
+    /// The post the post view shows (the composer and the find bar
+    /// included): the one opened from a profile, or else the feed's
+    /// selected post. A post opened from a profile needn't be in the feed,
+    /// and opening it leaves `view`, `selected` and `offset` alone.
+    pub(crate) fn shown_index(&self) -> Option<usize> {
+        match self.profile.as_ref().and_then(|profile| profile.open) {
+            Some(i) => Some(i),
+            None => self.view.get(self.selected).copied(),
+        }
+    }
+
+    pub(crate) fn shown_post(&self) -> Option<&Post> {
+        self.shown_index().map(|i| &self.posts[i])
+    }
+
+    /// The post that `a`/`z`, `s` and `m` act on: the selected card in the
+    /// feed, the shown post in the post view, and the selected post on a
+    /// profile's Posts tab (none on its Comments tab).
+    fn current_post(&self) -> Option<usize> {
+        match self.mode {
+            Mode::Feed | Mode::Search => self.view.get(self.selected).copied(),
+            Mode::Post { .. } | Mode::Compose { .. } | Mode::Find { .. } => self.shown_index(),
+            Mode::Create => None,
+            Mode::Profile => match self.profile_entry() {
+                Some(Entry::Post(i)) => Some(i),
+                _ => None,
+            },
+        }
+    }
+
+    /// `author`'s posts that aren't hidden, from every group, newest first
+    /// (ties in seed order): a profile's Posts tab.
+    pub(crate) fn profile_posts(&self, author: &str) -> Vec<usize> {
+        let mut posts: Vec<usize> = (0..self.posts.len())
+            .filter(|&i| self.posts[i].author == author && !self.posts[i].hidden)
+            .collect();
+        posts.sort_by_key(|&i| self.posts[i].hours_ago);
+        posts
+    }
+
+    /// Every comment by `author`, on every post (hidden ones and under a
+    /// collapsed comment included), newest first. Ties stay in seed order:
+    /// by post, then in pre-order within the post. A profile's Comments tab.
+    pub(crate) fn profile_comments(&self, author: &str) -> Vec<(usize, CommentPath)> {
+        fn walk(
+            comments: &[Comment],
+            author: &str,
+            parent: &[usize],
+            out: &mut Vec<(CommentPath, u32)>,
+        ) {
+            for (i, comment) in comments.iter().enumerate() {
+                let path = [parent, &[i]].concat();
+                if comment.author == author {
+                    out.push((path.clone(), comment.hours_ago));
+                }
+                walk(&comment.replies, author, &path, out);
+            }
+        }
+        let mut found: Vec<(usize, CommentPath, u32)> = Vec::new();
+        for (i, post) in self.posts.iter().enumerate() {
+            let mut out = Vec::new();
+            walk(&post.comments, author, &[], &mut out);
+            found.extend(out.into_iter().map(|(path, hours)| (i, path, hours)));
+        }
+        found.sort_by_key(|(_, _, hours)| *hours);
+        found.into_iter().map(|(i, path, _)| (i, path)).collect()
+    }
+
+    /// `author`'s post and comment karma, and how many of each they wrote.
+    pub(crate) fn karma_of(&self, author: &str) -> Karma {
+        let mut karma = Karma::default();
+        for post in self.posts.iter().filter(|post| post.author == author) {
+            karma.post += i64::from(post.score);
+            karma.posts += 1;
+        }
+        for (i, path) in self.profile_comments(author) {
+            if let Some(comment) = comment(&self.posts[i].comments, &path) {
+                karma.comment += i64::from(comment.score);
+                karma.comments += 1;
+            }
+        }
+        karma
+    }
+
+    /// The open profile's active tab's list.
+    pub(crate) fn profile_entries(&self) -> Vec<Entry> {
+        let Some(profile) = &self.profile else {
+            return Vec::new();
+        };
+        match profile.tab {
+            ProfileTab::Posts => self
+                .profile_posts(profile.author)
+                .into_iter()
+                .map(Entry::Post)
+                .collect(),
+            ProfileTab::Comments => self
+                .profile_comments(profile.author)
+                .into_iter()
+                .map(|(i, path)| Entry::Comment(i, path))
+                .collect(),
+        }
+    }
+
+    /// The open profile's active tab's `Spot`.
+    pub(crate) fn profile_spot(&self) -> Option<Spot> {
+        self.profile.as_ref().map(|profile| match profile.tab {
+            ProfileTab::Posts => profile.posts,
+            ProfileTab::Comments => profile.comments,
+        })
+    }
+
+    pub(crate) fn profile_spot_mut(&mut self) -> Option<&mut Spot> {
+        self.profile.as_mut().map(|profile| match profile.tab {
+            ProfileTab::Posts => &mut profile.posts,
+            ProfileTab::Comments => &mut profile.comments,
+        })
+    }
+
+    /// The selected entry of the open profile's active tab, if it has any.
+    pub(crate) fn profile_entry(&self) -> Option<Entry> {
+        let spot = self.profile_spot()?;
+        self.profile_entries().into_iter().nth(spot.selected)
     }
 
     pub(crate) fn feed_name(&self) -> String {
@@ -768,7 +973,7 @@ impl App {
     /// Votes on the selected post. Repeating a vote clears it, and the feed is
     /// deliberately not re-sorted so the card stays under the cursor.
     fn vote(&mut self, vote: Vote) {
-        let Some(&i) = self.view.get(self.selected) else {
+        let Some(i) = self.current_post() else {
             return;
         };
         let post = &mut self.posts[i];
@@ -778,7 +983,7 @@ impl App {
     /// Votes on the open post's comment at `path`. Comments are never
     /// reordered.
     fn vote_comment(&mut self, path: &[usize], vote: Vote) {
-        let Some(&i) = self.view.get(self.selected) else {
+        let Some(i) = self.shown_index() else {
             return;
         };
         if let Some(comment) = comment_mut(&mut self.posts[i].comments, path) {
@@ -800,7 +1005,7 @@ impl App {
     /// The open post's comments matching the find, in pre-order. None with
     /// no find, or with blank text.
     pub(crate) fn find_matches(&self) -> Vec<CommentPath> {
-        match (self.selected_post(), &self.find) {
+        match (self.shown_post(), &self.find) {
             (Some(post), Some(find)) => find_matches(&post.comments, &Query::phrase(&find.text)),
             _ => Vec::new(),
         }
@@ -893,7 +1098,7 @@ impl App {
     /// unsave, it never rebuilds `view`, so the card stays under the cursor
     /// even when it no longer matches a kept `is:` filter.
     fn toggle_read(&mut self) {
-        let Some(&i) = self.view.get(self.selected) else {
+        let Some(i) = self.current_post() else {
             return;
         };
         let post = &mut self.posts[i];
@@ -906,14 +1111,14 @@ impl App {
     }
 
     fn step_focus(&mut self, forward: bool) {
-        let Some(&i) = self.view.get(self.selected) else {
+        let Some(i) = self.shown_index() else {
             return;
         };
         self.thread.step(&self.posts[i].comments, forward);
     }
 
     fn toggle_save(&mut self) {
-        let Some(&i) = self.view.get(self.selected) else {
+        let Some(i) = self.current_post() else {
             return;
         };
         let post = &mut self.posts[i];
@@ -1001,6 +1206,7 @@ impl App {
             Mode::Compose { scroll, restore } => self.on_compose_key(key, scroll, restore),
             Mode::Find { scroll, restore } => self.on_find_key(key, scroll, restore),
             Mode::Create => self.on_create_key(key),
+            Mode::Profile => self.on_profile_key(key.code),
         }
     }
 
@@ -1072,6 +1278,12 @@ impl App {
                 Some(Target::Reply(path)) => self.click_reply(path, scroll),
                 _ => {}
             },
+            (Mode::Profile, Some(delta)) => self.move_profile(delta),
+            (Mode::Profile, None) => {
+                if let Some(target) = target {
+                    self.on_profile_click(target);
+                }
+            }
             (Mode::Search | Mode::Compose { .. } | Mode::Find { .. } | Mode::Create, _) => {}
         }
     }
@@ -1089,6 +1301,12 @@ impl App {
             Target::Save(i) if i < self.view.len() => {
                 self.selected = i;
                 self.toggle_save();
+            }
+            // Unlike the card's other targets, this leaves the selection
+            // alone, so going back lands on the card you were on.
+            Target::Author(i) if i < self.view.len() => {
+                let author = self.posts[self.view[i]].author;
+                self.open_profile(author);
             }
             Target::Sort(sort) => self.set_sort(sort),
             Target::Density => self.toggle_density(),
@@ -1109,7 +1327,7 @@ impl App {
     /// focus. Never scrolls: unlike `n`/`p`, it asks for no reveal, since the
     /// header is on screen where it was clicked.
     fn click_comment(&mut self, path: CommentPath) {
-        let Some(&i) = self.view.get(self.selected) else {
+        let Some(i) = self.shown_index() else {
             return;
         };
         if self.thread.focus.as_ref() == Some(&path) {
@@ -1130,7 +1348,7 @@ impl App {
     /// stale region) is ignored. The click itself doesn't scroll; opening the
     /// composer may, to keep the header above it (see `open_composer`).
     fn click_reply(&mut self, path: CommentPath, scroll: u16) {
-        let Some(&i) = self.view.get(self.selected) else {
+        let Some(i) = self.shown_index() else {
             return;
         };
         if self
@@ -1242,9 +1460,17 @@ impl App {
         if body.is_empty() {
             return;
         }
-        let Some(&i) = self.view.get(self.selected) else {
+        let Some(i) = self.shown_index() else {
             return;
         };
+        // The profile this post was opened from, if any, keeps its Comments
+        // selection by identity: the insert may shift its path, or put your
+        // new comment before it in u/you's list.
+        let kept = self.profile.as_ref().map(|profile| {
+            let list = self.profile_comments(profile.author);
+            let at = |n: usize| list.get(n).cloned();
+            (at(profile.comments.selected), at(profile.comments.offset))
+        });
         let comment = Comment::yours(body.to_owned());
         let parent = self.thread.focus.clone();
         let post = &mut self.posts[i];
@@ -1263,6 +1489,20 @@ impl App {
         };
         post.comment_count = post.comment_count.saturating_add(1);
         self.thread.make_room(&at);
+        if let Some((selected, offset)) = kept {
+            self.follow_profile_comments(i, &at, selected, offset);
+        }
+        // A post view kept to go back to, on this same post (the feed's
+        // selected one), follows the insert like the open thread does.
+        let origin_post = self.view.get(self.selected).copied();
+        if let Some(Profile {
+            origin: Origin::Post { thread, .. },
+            ..
+        }) = &mut self.profile
+            && origin_post == Some(i)
+        {
+            thread.make_room(&at);
+        }
         if let Some(path) = &parent {
             self.thread.collapsed.remove(path);
         }
@@ -1279,6 +1519,217 @@ impl App {
         // insert. The next frame records them afresh.
         if let Some(hits) = &mut self.hits {
             hits.regions.clear();
+        }
+    }
+
+    /// After a comment is inserted at `at` on post `post`: the profile's
+    /// Comments selection and scroll go back to the entries they were on,
+    /// `selected` and `offset`, their paths shifted like `make_room` shifts
+    /// the thread's.
+    fn follow_profile_comments(
+        &mut self,
+        post: usize,
+        at: &[usize],
+        selected: Option<(usize, CommentPath)>,
+        offset: Option<(usize, CommentPath)>,
+    ) {
+        let Some(profile) = &self.profile else {
+            return;
+        };
+        let list = self.profile_comments(profile.author);
+        let find = |entry: Option<(usize, CommentPath)>| {
+            let (i, mut path) = entry?;
+            if i == post {
+                shift(&mut path, at);
+            }
+            list.iter().position(|(j, p)| *j == i && *p == path)
+        };
+        let (selected, offset) = (find(selected), find(offset));
+        if let Some(profile) = &mut self.profile {
+            if let Some(selected) = selected {
+                profile.comments.selected = selected;
+            }
+            if let Some(offset) = offset {
+                profile.comments.offset = offset;
+            }
+        }
+    }
+
+    /// Drops the last frame's click regions. Cards on a profile record the
+    /// same targets as in the feed, by index into another list, so every
+    /// move into, out of or within a profile drops them, as a view toggle
+    /// does.
+    fn drop_regions(&mut self) {
+        if let Some(hits) = &mut self.hits {
+            hits.regions.clear();
+        }
+    }
+
+    /// Opens `author`'s profile, on Posts at the top. From the feed, going
+    /// back lands on the feed, untouched. From the post view, the post view
+    /// is kept whole (scroll, focus, collapsed set and find) to go back to.
+    /// From a post opened from a profile, the new profile replaces that one
+    /// and keeps its return point.
+    fn open_profile(&mut self, author: &'static str) {
+        let origin = match (self.profile.take(), self.mode) {
+            (Some(profile), _) => {
+                self.thread = Thread::default();
+                self.find = None;
+                profile.origin
+            }
+            (None, Mode::Post { scroll }) => Origin::Post {
+                scroll,
+                thread: std::mem::take(&mut self.thread),
+                find: self.find.take(),
+            },
+            (None, _) => Origin::Feed,
+        };
+        self.profile = Some(Profile {
+            author,
+            tab: ProfileTab::Posts,
+            posts: Spot::default(),
+            comments: Spot::default(),
+            origin,
+            open: None,
+        });
+        self.mode = Mode::Profile;
+        self.drop_regions();
+    }
+
+    /// Goes back from the profile to where it was opened from, exactly as
+    /// it was. The feed isn't rebuilt.
+    fn close_profile(&mut self) {
+        let Some(profile) = self.profile.take() else {
+            return;
+        };
+        match profile.origin {
+            Origin::Feed => self.mode = Mode::Feed,
+            Origin::Post {
+                scroll,
+                thread,
+                find,
+            } => {
+                self.thread = thread;
+                self.find = find;
+                self.mode = Mode::Post { scroll };
+            }
+        }
+        self.drop_regions();
+    }
+
+    /// Opens the selected entry in the post view, marking its post read. A
+    /// comment is focused, with nothing collapsed, and revealed like `n`
+    /// reveals one. The feed's `view`, `selected` and `offset` stay.
+    fn open_entry(&mut self) {
+        let (i, focus) = match self.profile_entry() {
+            Some(Entry::Post(i)) => (i, None),
+            Some(Entry::Comment(i, path)) => (i, Some(path)),
+            None => return,
+        };
+        self.posts[i].read = true;
+        self.thread = Thread {
+            reveal: focus.is_some(),
+            focus,
+            collapsed: HashSet::new(),
+        };
+        self.find = None;
+        if let Some(profile) = &mut self.profile {
+            profile.open = Some(i);
+        }
+        self.mode = Mode::Post { scroll: 0 };
+        self.drop_regions();
+    }
+
+    fn move_profile(&mut self, delta: isize) {
+        let last = self.profile_entries().len().saturating_sub(1);
+        if let Some(spot) = self.profile_spot_mut() {
+            spot.selected = spot.selected.saturating_add_signed(delta).min(last);
+        }
+    }
+
+    fn switch_tab(&mut self, tab: ProfileTab) {
+        if let Some(profile) = &mut self.profile
+            && profile.tab != tab
+        {
+            profile.tab = tab;
+            self.drop_regions();
+        }
+    }
+
+    /// `a`/`z` on the selected post or comment, with the usual arithmetic.
+    /// Nothing is re-sorted.
+    fn vote_entry(&mut self, vote: Vote) {
+        match self.profile_entry() {
+            Some(Entry::Post(_)) => self.vote(vote),
+            Some(Entry::Comment(i, path)) => {
+                if let Some(comment) = comment_mut(&mut self.posts[i].comments, &path) {
+                    cast(&mut comment.vote, &mut comment.score, vote);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn on_profile_key(&mut self, code: KeyCode) {
+        let tab = self.profile.as_ref().map(|profile| profile.tab);
+        let empty = self.profile_entries().is_empty();
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => self.close_profile(),
+            KeyCode::Char('j') | KeyCode::Down => self.move_profile(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_profile(-1),
+            KeyCode::PageDown => self.move_profile(5),
+            KeyCode::PageUp => self.move_profile(-5),
+            KeyCode::Char('g') | KeyCode::Home => self.move_profile(isize::MIN),
+            KeyCode::Char('G') | KeyCode::End => self.move_profile(isize::MAX),
+            KeyCode::Char('t') => self.switch_tab(match tab {
+                Some(ProfileTab::Posts) => ProfileTab::Comments,
+                _ => ProfileTab::Posts,
+            }),
+            KeyCode::Enter => self.open_entry(),
+            KeyCode::Char('a') => self.vote_entry(Vote::Up),
+            KeyCode::Char('z') => self.vote_entry(Vote::Down),
+            // `current_post` is none on the Comments tab and in an empty one.
+            KeyCode::Char('s') if self.current_post().is_some() => self.toggle_save(),
+            KeyCode::Char('m') if self.current_post().is_some() => self.toggle_read(),
+            KeyCode::Char('c') if !empty => self.status = Some("Link copied to clipboard!"),
+            KeyCode::Char('v') => self.toggle_density(),
+            KeyCode::Char('?') => self.help = Some(Help::default()),
+            _ => {}
+        }
+    }
+
+    /// On the Posts tab cards and compact rows work as in the feed, but a
+    /// card's `u/<author>` (the profile's own) does nothing. On the Comments
+    /// tab an entry opens like Enter. A tab label switches to it. A target
+    /// past the end of the list, or from the other tab, does nothing.
+    fn on_profile_click(&mut self, target: Target) {
+        let Some(profile) = &self.profile else {
+            return;
+        };
+        let tab = profile.tab;
+        let len = self.profile_entries().len();
+        let select = |app: &mut App, i: usize| {
+            if let Some(spot) = app.profile_spot_mut() {
+                spot.selected = i;
+            }
+        };
+        match (tab, target) {
+            (_, Target::Tab(tab)) => self.switch_tab(tab),
+            (ProfileTab::Posts, Target::Card(i)) | (ProfileTab::Comments, Target::Entry(i))
+                if i < len =>
+            {
+                select(self, i);
+                self.open_entry();
+            }
+            (ProfileTab::Posts, Target::Vote(i, vote)) if i < len => {
+                select(self, i);
+                self.vote(vote);
+            }
+            (ProfileTab::Posts, Target::Save(i)) if i < len => {
+                select(self, i);
+                self.toggle_save();
+            }
+            _ => {}
         }
     }
 
@@ -1304,6 +1755,11 @@ impl App {
             KeyCode::Char('v') => self.toggle_density(),
             KeyCode::Char('c') => self.status = Some("Link copied to clipboard!"),
             KeyCode::Enter if !self.view.is_empty() => self.open_post(),
+            KeyCode::Char('u') => {
+                if let Some(post) = self.selected_post() {
+                    self.open_profile(post.author);
+                }
+            }
             KeyCode::Char(ch @ '1'..='4') => self.set_sort(Sort::ALL[usize::from(ch as u8 - b'1')]),
             KeyCode::Tab => self.set_sort(self.sort.next()),
             KeyCode::Char(']') => self.cycle_feed(true),
@@ -1454,7 +1910,15 @@ impl App {
             }
             KeyCode::Char('q') | KeyCode::Esc | KeyCode::Backspace => {
                 self.find = None;
-                self.mode = Mode::Feed;
+                // A post opened from a profile goes back to it, as it was.
+                match &mut self.profile {
+                    Some(profile) => {
+                        profile.open = None;
+                        self.mode = Mode::Profile;
+                        self.drop_regions();
+                    }
+                    None => self.mode = Mode::Feed,
+                }
                 return;
             }
             KeyCode::Char('j') | KeyCode::Down => scroll.saturating_add(1),
@@ -1509,6 +1973,18 @@ impl App {
             }
             KeyCode::Char('/') => {
                 self.open_find(scroll);
+                return;
+            }
+            KeyCode::Char('u') => {
+                let Some(post) = self.shown_post() else {
+                    return;
+                };
+                let author = focus
+                    .and_then(|path| comment(&post.comments, &path))
+                    .map_or(post.author, |comment| comment.author);
+                // `open_profile` keeps the post view's scroll from `mode`.
+                self.mode = Mode::Post { scroll };
+                self.open_profile(author);
                 return;
             }
             _ => scroll,
@@ -4489,6 +4965,39 @@ mod tests {
         )
     }
 
+    // ---- Profiles ----
+
+    fn profile(app: &App) -> &Profile {
+        app.profile.as_ref().expect("a profile is open")
+    }
+
+    /// The index in `posts` of the post whose title starts with `title`.
+    fn post_at(app: &App, title: &str) -> usize {
+        app.posts
+            .iter()
+            .position(|p| p.title.starts_with(title))
+            .unwrap_or_else(|| panic!("no post {title:?}"))
+    }
+
+    fn profile_titles<'a>(app: &'a App, author: &str) -> Vec<&'a str> {
+        app.profile_posts(author)
+            .into_iter()
+            .map(|i| &*app.posts[i].title)
+            .collect()
+    }
+
+    fn profile_bodies(app: &App, author: &str) -> Vec<String> {
+        app.profile_comments(author)
+            .into_iter()
+            .map(|(i, path)| {
+                comment(&app.posts[i].comments, &path)
+                    .unwrap()
+                    .body
+                    .to_string()
+            })
+            .collect()
+    }
+
     /// Everything about the feed that the form must leave alone.
     fn feed_state(app: &App) -> String {
         format!(
@@ -4502,6 +5011,23 @@ mod tests {
                 &app.view,
                 (app.selected, app.offset),
                 &app.posts,
+            )
+        )
+    }
+
+    /// Everything going back to the feed must restore.
+    fn back_state(app: &App) -> String {
+        format!(
+            "{:?}",
+            (
+                app.feed,
+                app.sort,
+                &app.query,
+                &app.search,
+                &app.view,
+                app.selected,
+                app.offset,
+                app.density,
             )
         )
     }
@@ -5144,5 +5670,816 @@ mod tests {
         assert_eq!(app.view[0], i, "back in its group");
         press(&mut app, KeyCode::Char('m'));
         assert!(app.posts[i].read);
+    }
+
+    /// Every field of `App` but `hits`, for "this key did nothing".
+    fn snapshot(app: &App) -> String {
+        format!(
+            "{:?}",
+            (
+                (&app.groups, &app.posts, &app.view, app.selected, app.offset),
+                (app.density, app.sort, app.feed, app.mode, &app.query),
+                (&app.search, app.help, &app.thread, &app.draft, &app.find),
+                (app.status, app.match_toast, &app.profile, app.should_quit),
+            )
+        )
+    }
+
+    /// Runs `keys` (`\n` is Enter, `\x1b` Esc, `\x08` Backspace).
+    fn keys(app: &mut App, keys: &str) {
+        for ch in keys.chars() {
+            press(
+                app,
+                match ch {
+                    '\n' => KeyCode::Enter,
+                    '\x1b' => KeyCode::Esc,
+                    '\x08' => KeyCode::Backspace,
+                    ch => KeyCode::Char(ch),
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn u_opens_the_selected_authors_profile_from_the_feed() {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('j'));
+        let author = app.selected_post().unwrap().author;
+        let before = back_state(&app);
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(app.mode, Mode::Profile);
+        assert_eq!(
+            app.profile,
+            Some(Profile {
+                author,
+                tab: ProfileTab::Posts,
+                posts: Spot::default(),
+                comments: Spot::default(),
+                origin: Origin::Feed,
+                open: None,
+            })
+        );
+        assert_eq!(back_state(&app), before);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.mode, &app.profile), (Mode::Feed, &None));
+
+        // The Compact view.
+        keys(&mut app, "vjj");
+        let author = app.selected_post().unwrap().author;
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(profile(&app).author, author);
+        assert_eq!(app.density, Density::Compact);
+        keys(&mut app, "q");
+        assert!(!app.should_quit, "q goes back, it doesn't quit");
+
+        // With a kept search.
+        keys(&mut app, "]]/u/comms\nj");
+        assert_eq!(app.feed, Feed::All);
+        let before = back_state(&app);
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(profile(&app).author, "comms_team");
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(back_state(&app), before, "the search is kept");
+        assert_eq!(app.query, "u/comms");
+
+        // Nothing in an empty feed.
+        keys(&mut app, "\x1b/zzzq\n");
+        assert!(app.view.is_empty());
+        let before = snapshot(&app);
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(snapshot(&app), before);
+    }
+
+    #[test]
+    fn u_in_the_post_view_opens_the_focused_comments_or_the_posts_author() {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.shown_post().unwrap().author, "dana_k");
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(profile(&app).author, "dana_k", "no focus: the post's");
+        assert_eq!(
+            profile(&app).origin,
+            Origin::Post {
+                scroll: 0,
+                thread: Thread::default(),
+                find: None
+            }
+        );
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(profile(&app).author, "marco_p", "the focused comment's");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.thread.focus, Some(vec![0]));
+
+        // With a find active.
+        keys(&mut app, "/resting\n");
+        assert_eq!(app.thread.focus, Some(vec![1, 0]));
+        assert!(app.find.is_some());
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(profile(&app).author, "dana_k");
+        assert_eq!(app.find, None, "kept with the post view");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert_eq!(app.find.as_ref().unwrap().text, "resting");
+        assert_eq!(app.thread.focus, Some(vec![1, 0]));
+    }
+
+    #[test]
+    fn u_is_typed_in_search_the_composer_and_the_find_bar_and_swallowed_by_the_help() {
+        let mut app = App::new();
+        keys(&mut app, "/u");
+        assert_eq!((app.mode, app.query.as_str()), (Mode::Search, "u"));
+        keys(&mut app, "\x1b\nru");
+        assert_eq!(app.draft, "u");
+        assert!(matches!(app.mode, Mode::Compose { .. }));
+        keys(&mut app, "\x1b/u");
+        assert_eq!(app.find.as_ref().unwrap().text, "u");
+        assert!(matches!(app.mode, Mode::Find { .. }));
+        keys(&mut app, "\x1b");
+        assert_eq!(app.profile, None);
+
+        for setup in ["", "\n", "\nn"] {
+            let mut app = App::new();
+            keys(&mut app, setup);
+            keys(&mut app, "?");
+            let before = snapshot(&app);
+            press(&mut app, KeyCode::Char('u'));
+            assert_eq!(snapshot(&app), before, "{setup:?}");
+            assert_eq!(app.profile, None);
+        }
+        // And over a profile.
+        let mut app = App::new();
+        keys(&mut app, "u?");
+        let before = snapshot(&app);
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(snapshot(&app), before);
+    }
+
+    #[test]
+    fn clicking_a_cards_author_opens_the_profile_and_not_the_post() {
+        let mut app = App::new();
+        let second = app.view[1];
+        click_target(&mut app, Target::Author(1));
+        assert_eq!(app.mode, Mode::Profile);
+        assert_eq!(app.selected, 0, "the feed's selection doesn't move");
+        assert_eq!(profile(&app).author, app.posts[second].author);
+        assert!(!app.posts[second].read, "the post isn't opened");
+        assert_eq!(app.hits.as_ref().unwrap().regions, [], "dropped");
+
+        // In the profile, its own author's name does nothing.
+        let before = snapshot(&app);
+        click_target(&mut app, Target::Author(0));
+        assert_eq!(snapshot(&app), before);
+
+        // A stale region does nothing.
+        let mut app = App::new();
+        let before = snapshot(&app);
+        let past = app.view.len();
+        click_target(&mut app, Target::Author(past));
+        assert_eq!(snapshot(&app), before);
+    }
+
+    #[test]
+    fn profiles_list_posts_and_comments_newest_first_with_karma() {
+        let app = App::new();
+        assert_eq!(
+            profile_titles(&app, "dana_k"),
+            ["We deleted 40k lines of dead code and the build got 30% faster"]
+        );
+        // The two 2h comments are on the same post: in pre-order.
+        assert_eq!(
+            profile_bodies(&app, "dana_k"),
+            [
+                "Next goal: delete the code that deletes the code.",
+                "They are resting now.",
+                "A distributed monolith is the worst of both worlds and I've lived in three.",
+                "Nondeterminism: the gift that keeps on giving.",
+            ]
+        );
+        let dead = post_at(&app, "We deleted");
+        assert_eq!(
+            app.profile_comments("dana_k")[..2],
+            [(dead, vec![0, 0]), (dead, vec![1, 0])]
+        );
+        assert_eq!(
+            app.karma_of("dana_k"),
+            Karma {
+                post: 1_243,
+                comment: 120 + 98 + 260 + 230,
+                posts: 1,
+                comments: 4
+            }
+        );
+
+        assert_eq!(
+            profile_titles(&app, "comms_team"),
+            [
+                "Hackathon 2026 is happening October 22-24 — registration is open",
+                "New building opens Monday: here's everything you need to know",
+            ]
+        );
+        assert_eq!(profile_bodies(&app, "comms_team"), ["No."]);
+        assert_eq!(
+            app.karma_of("comms_team"),
+            Karma {
+                post: 2_410 + 1_105,
+                comment: 300,
+                posts: 2,
+                comments: 1
+            }
+        );
+
+        assert_eq!(profile_titles(&app, "oncall_vet"), Vec::<&str>::new());
+        assert_eq!(
+            profile_bodies(&app, "oncall_vet"),
+            [
+                "Write down everything you do while it's happening. Future you will thank you.",
+                "Classic. The alert was always right, we just didn't listen.",
+                "Every time bug is eventually a philosophy degree.",
+            ]
+        );
+        assert_eq!(
+            app.karma_of("oncall_vet"),
+            Karma {
+                post: 0,
+                comment: 210 + 700 + 300,
+                posts: 0,
+                comments: 3
+            }
+        );
+        assert_eq!(app.karma_of("you"), Karma::default());
+    }
+
+    #[test]
+    fn hidden_posts_leave_the_posts_tab_but_keep_their_comments_and_karma() {
+        let mut app = App::new();
+        let building = post_at(&app, "New building");
+        app.posts[building].hidden = true;
+        assert_eq!(
+            profile_titles(&app, "comms_team"),
+            ["Hackathon 2026 is happening October 22-24 — registration is open"]
+        );
+        assert_eq!(
+            app.profile_comments("comms_team"),
+            [(building, vec![0, 0])],
+            "the comment on the hidden post stays"
+        );
+        assert_eq!(
+            app.karma_of("comms_team"),
+            Karma {
+                post: 2_410 + 1_105,
+                comment: 300,
+                posts: 2,
+                comments: 1
+            }
+        );
+    }
+
+    #[test]
+    fn karma_follows_votes_and_nothing_is_resorted() {
+        let mut app = App::new();
+        let view = app.view.clone();
+        keys(&mut app, "ua");
+        assert_eq!(app.karma_of("dana_k").post, 1_244);
+        assert_eq!(app.posts[0].vote, Vote::Up);
+        keys(&mut app, "z");
+        assert_eq!(app.karma_of("dana_k").post, 1_242, "flipped");
+        keys(&mut app, "tjjz");
+        assert_eq!(app.karma_of("dana_k").comment, 707);
+        keys(&mut app, "a");
+        assert_eq!(app.karma_of("dana_k").comment, 709, "flipped");
+        keys(&mut app, "a");
+        assert_eq!(app.karma_of("dana_k").comment, 708, "cleared");
+        assert_eq!(profile(&app).comments.selected, 2, "still selected");
+        assert_eq!(
+            profile_bodies(&app, "dana_k")[2],
+            "A distributed monolith is the worst of both worlds and I've lived in three.",
+            "not re-sorted"
+        );
+        keys(&mut app, "q");
+        assert_eq!(app.view, view, "the feed isn't re-sorted either");
+    }
+
+    #[test]
+    fn t_keeps_each_tabs_selection_and_the_movement_keys_move_it() {
+        let mut app = App::new();
+        keys(&mut app, "ut");
+        assert_eq!(profile(&app).tab, ProfileTab::Comments);
+        let at = |app: &App| profile(app).comments.selected;
+        for (code, expected) in [
+            (KeyCode::Char('j'), 1),
+            (KeyCode::Down, 2),
+            (KeyCode::Char('G'), 3),
+            (KeyCode::Char('j'), 3),
+            (KeyCode::Char('k'), 2),
+            (KeyCode::Up, 1),
+            (KeyCode::Char('g'), 0),
+            (KeyCode::Char('k'), 0),
+            (KeyCode::End, 3),
+            (KeyCode::Home, 0),
+            (KeyCode::PageDown, 3),
+            (KeyCode::PageUp, 0),
+            (KeyCode::Char('j'), 1),
+        ] {
+            press(&mut app, code);
+            assert_eq!(at(&app), expected, "{code:?}");
+        }
+        app.profile.as_mut().unwrap().comments.offset = 1;
+        keys(&mut app, "t");
+        assert_eq!(profile(&app).tab, ProfileTab::Posts);
+        assert_eq!(profile(&app).posts, Spot::default());
+        keys(&mut app, "jG");
+        assert_eq!(profile(&app).posts.selected, 0, "dana_k has one post");
+        keys(&mut app, "t");
+        assert_eq!(
+            profile(&app).comments,
+            Spot {
+                selected: 1,
+                offset: 1
+            },
+            "the Comments tab kept its selection and scroll"
+        );
+
+        // The wheel moves the selection like `j`/`k`.
+        app.hits = Some(Hits::default());
+        mouse(&mut app, MouseEventKind::ScrollDown, 0, 0);
+        assert_eq!(at(&app), 2);
+        mouse(&mut app, MouseEventKind::ScrollUp, 0, 0);
+        mouse(&mut app, MouseEventKind::ScrollUp, 0, 0);
+        mouse(&mut app, MouseEventKind::ScrollUp, 0, 0);
+        assert_eq!(at(&app), 0);
+
+        // PgDn and PgUp move 5 entries.
+        let mut app = App::new();
+        for i in 0..7 {
+            app.posts[i].author = "many";
+        }
+        keys(&mut app, "u");
+        assert_eq!(profile(&app).author, "many");
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(profile(&app).posts.selected, 5);
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(profile(&app).posts.selected, 6);
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(profile(&app).posts.selected, 1);
+
+        // A profile always opens on Posts at the top.
+        keys(&mut app, "tj\x1bu");
+        assert_eq!(profile(&app).tab, ProfileTab::Posts);
+        assert_eq!(
+            (profile(&app).posts, profile(&app).comments),
+            (Spot::default(), Spot::default())
+        );
+    }
+
+    #[test]
+    fn enter_opens_a_post_or_a_comment_without_touching_the_feed() {
+        let mut app = App::new();
+        // Collapse lin's comment on "dead code", then go back.
+        keys(&mut app, "\nnnn\n");
+        assert_eq!(app.thread.collapsed, HashSet::from([vec![1]]));
+        keys(&mut app, "q");
+        keys(&mut app, "/dead\n");
+        app.offset = 0;
+        let feed = back_state(&app);
+        let dead = app.view[0];
+        app.posts[dead].read = false;
+
+        keys(&mut app, "u\n");
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert_eq!(app.shown_index(), Some(dead));
+        assert_eq!(app.thread, Thread::default());
+        assert!(app.posts[dead].read, "marked read");
+        assert_eq!(back_state(&app), feed);
+        keys(&mut app, "\x1b");
+        assert_eq!(app.mode, Mode::Profile, "Esc with no focus goes back");
+
+        // "They are resting now." sits under lin's collapsed comment.
+        keys(&mut app, "tj\n");
+        assert_eq!(app.shown_index(), Some(dead));
+        assert_eq!(
+            app.thread,
+            Thread {
+                focus: Some(vec![1, 0]),
+                collapsed: HashSet::new(),
+                reveal: true,
+            },
+            "focused and revealed, nothing collapsed"
+        );
+        keys(&mut app, "\x1b");
+        assert_eq!(app.thread.focus, None, "Esc unfocuses first");
+        assert!(matches!(app.mode, Mode::Post { .. }));
+        keys(&mut app, "\x1b");
+        assert_eq!(app.mode, Mode::Profile);
+        assert_eq!(profile(&app).comments.selected, 1);
+
+        // A post that isn't in the feed at all.
+        let flaky = post_at(&app, "This test has failed");
+        assert!(!app.view.contains(&flaky));
+        keys(&mut app, "G\n");
+        assert_eq!(app.shown_index(), Some(flaky));
+        assert_eq!(app.shown_post().unwrap().comments[0].author, "dana_k");
+        assert_eq!(app.thread.focus, Some(vec![0]));
+        assert!(app.posts[flaky].read);
+        assert_eq!(back_state(&app), feed, "the feed is untouched");
+        assert_eq!(app.selected_post().unwrap().title, app.posts[dead].title);
+        // The post view works on it as on any post.
+        keys(&mut app, "\x1bajs");
+        assert_eq!(app.posts[flaky].vote, Vote::Up);
+        assert_eq!(app.posts[flaky].comments[0].vote, Vote::None);
+        keys(&mut app, "nz");
+        assert_eq!(app.posts[flaky].comments[0].vote, Vote::Down);
+        assert!(app.posts[flaky].saved);
+        assert!(!app.posts[dead].saved);
+        keys(&mut app, "m");
+        assert!(!app.posts[flaky].read);
+        assert_eq!(app.status, Some("Marked unread"));
+        keys(&mut app, "/gift\n");
+        assert_eq!(app.match_number(), (1, 1));
+        keys(&mut app, "q");
+        assert_eq!(app.mode, Mode::Profile, "q goes back to the profile");
+        assert_eq!(app.find, None);
+        assert_eq!(profile(&app).comments.selected, 3);
+        keys(&mut app, "q");
+        assert_eq!(app.mode, Mode::Feed);
+        assert_eq!(back_state(&app), feed);
+
+        // Backspace goes back to the profile too.
+        keys(&mut app, "u\n\x08");
+        assert_eq!(app.mode, Mode::Profile);
+    }
+
+    #[test]
+    fn profile_keys_act_on_the_selected_post_or_comment() {
+        let mut app = App::new();
+        keys(&mut app, "u");
+        let dead = post_at(&app, "We deleted");
+        for (key, check) in [
+            ('a', "vote up"),
+            ('s', "Post saved"),
+            ('m', "Marked read"),
+            ('c', "Link copied to clipboard!"),
+        ] {
+            press(&mut app, KeyCode::Char(key));
+            if key != 'a' {
+                assert_eq!(app.status, Some(check));
+            }
+        }
+        let post = &app.posts[dead];
+        assert_eq!((post.vote, post.saved, post.read), (Vote::Up, true, true));
+        keys(&mut app, "zsm");
+        let post = &app.posts[dead];
+        assert_eq!(
+            (post.vote, post.saved, post.read),
+            (Vote::Down, false, false)
+        );
+        assert_eq!(app.status, Some("Marked unread"));
+        keys(&mut app, "s");
+        assert_eq!(app.status, Some("Post saved"));
+        keys(&mut app, "s");
+        assert_eq!(app.status, Some("Post unsaved"));
+
+        // The Comments tab: votes go to the comment, `s` and `m` do nothing.
+        keys(&mut app, "t");
+        let posts = app.posts.clone();
+        keys(&mut app, "a");
+        assert_eq!(app.posts[dead].comments[0].replies[0].vote, Vote::Up);
+        assert_eq!(app.posts[dead].vote, posts[dead].vote);
+        for key in ['s', 'm'] {
+            let before = snapshot(&app);
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(snapshot(&app), before, "{key}");
+        }
+        keys(&mut app, "c");
+        assert_eq!(app.status, Some("Link copied to clipboard!"));
+        keys(&mut app, "v");
+        assert_eq!(
+            (app.density, app.status),
+            (Density::Compact, Some("Compact view"))
+        );
+        keys(&mut app, "tv");
+        assert_eq!(
+            (app.density, app.status),
+            (Density::Card, Some("Card view"))
+        );
+        keys(&mut app, "?");
+        assert_eq!(app.help, Some(Help::default()));
+        keys(&mut app, "?\x1b");
+        assert_eq!(app.mode, Mode::Feed);
+        assert_eq!(app.density, Density::Card, "one setting with the feed");
+    }
+
+    #[test]
+    fn an_empty_tab_does_nothing_and_other_keys_do_nothing_anywhere() {
+        let mut app = App::new();
+        keys(&mut app, "/first oncall\n\nn");
+        assert_eq!(
+            comment(&app.shown_post().unwrap().comments, &[0])
+                .unwrap()
+                .author,
+            "oncall_vet"
+        );
+        keys(&mut app, "u");
+        assert_eq!(profile(&app).author, "oncall_vet");
+        assert!(app.profile_entries().is_empty(), "no posts");
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Char('a'),
+            KeyCode::Char('z'),
+            KeyCode::Char('s'),
+            KeyCode::Char('m'),
+            KeyCode::Char('c'),
+            KeyCode::Char('j'),
+            KeyCode::Char('G'),
+        ] {
+            let before = snapshot(&app);
+            press(&mut app, code);
+            assert_eq!(snapshot(&app), before, "{code:?}");
+        }
+        keys(&mut app, "v");
+        assert_eq!(app.status, Some("Compact view"), "v still works");
+
+        // Keys with no meaning in a profile, on both tabs.
+        for tab in ["", "t"] {
+            let mut app = App::new();
+            keys(&mut app, "u");
+            keys(&mut app, tab);
+            keys(&mut app, "j");
+            for code in [
+                KeyCode::Char('u'),
+                KeyCode::Char('h'),
+                KeyCode::Char('J'),
+                KeyCode::Char('1'),
+                KeyCode::Char('2'),
+                KeyCode::Char('3'),
+                KeyCode::Char('4'),
+                KeyCode::Tab,
+                KeyCode::Char('['),
+                KeyCode::Char(']'),
+                KeyCode::Char('/'),
+                KeyCode::Char('r'),
+                KeyCode::Char('n'),
+                KeyCode::Char('p'),
+                KeyCode::Char(' '),
+                KeyCode::Char('x'),
+                KeyCode::Left,
+                KeyCode::Delete,
+            ] {
+                let before = snapshot(&app);
+                press(&mut app, code);
+                assert_eq!(snapshot(&app), before, "{tab:?} {code:?}");
+            }
+            ctrl_c(&mut app);
+            assert!(app.should_quit, "Ctrl-C quits");
+        }
+    }
+
+    #[test]
+    fn going_back_lands_on_the_feed_exactly() {
+        for back in [KeyCode::Esc, KeyCode::Char('q'), KeyCode::Backspace] {
+            let mut app = App::new();
+            // A group feed, sorted by Top, with a kept search, in Compact.
+            go_to(&mut app, Feed::Group(0));
+            keys(&mut app, "3/e\nvjj");
+            app.offset = 1;
+            let before = back_state(&app);
+            let selected = app.selected_post().unwrap().author;
+            keys(&mut app, "u");
+            assert_eq!(profile(&app).author, selected);
+            // Votes, both tabs, a post opened and back.
+            keys(&mut app, "atjjt\nq");
+            assert_eq!(app.mode, Mode::Profile);
+            press(&mut app, back);
+            assert_eq!(app.mode, Mode::Feed, "{back:?}");
+            assert_eq!(app.profile, None);
+            assert_eq!(back_state(&app), before, "{back:?}");
+            assert!(!app.should_quit);
+        }
+    }
+
+    #[test]
+    fn unsaving_from_a_profile_keeps_the_card_in_saved_until_the_next_rebuild() {
+        let mut app = App::new();
+        keys(&mut app, "sjs");
+        go_to(&mut app, Feed::Saved);
+        assert_eq!(app.view.len(), 2);
+        let view = app.view.clone();
+        keys(&mut app, "us");
+        assert_eq!(app.status, Some("Post unsaved"));
+        keys(&mut app, "\x1b");
+        assert_eq!((app.view.clone(), app.selected), (view, 0), "not rebuilt");
+        assert!(!app.selected_post().unwrap().saved);
+        keys(&mut app, "][");
+        assert_eq!(app.view.len(), 1, "gone at the next rebuild");
+    }
+
+    #[test]
+    fn going_back_lands_on_the_post_view_exactly() {
+        let mut app = App::new();
+        // Collapse lin's comment, find "next" (dana's reply to marco), and
+        // scroll.
+        keys(&mut app, "\nnnn\n/next\njj");
+        assert_eq!(app.thread.focus, Some(vec![0, 0]));
+        assert_eq!(app.mode, Mode::Post { scroll: 2 });
+        let (mode, thread, find) = (app.mode, app.thread.clone(), app.find.clone());
+        assert!(find.is_some());
+        let feed = back_state(&app);
+
+        keys(&mut app, "u");
+        assert_eq!(profile(&app).author, "dana_k");
+        // Open another post from the profile, and come back.
+        keys(&mut app, "tG\nnn\x1b\x1b");
+        assert_eq!(app.mode, Mode::Profile);
+        keys(&mut app, "q");
+        assert_eq!(
+            (app.mode, &app.thread, &app.find),
+            (mode, &thread, &find),
+            "the same post view"
+        );
+        assert_eq!(app.profile, None);
+        assert_eq!(back_state(&app), feed);
+        assert_eq!(app.shown_index(), Some(app.view[0]));
+
+        // From there, Esc clears the find, unfocuses, then goes to the feed.
+        keys(&mut app, "\x1b");
+        assert_eq!(
+            (app.find.clone(), app.thread.focus.clone()),
+            (None, Some(vec![0, 0]))
+        );
+        keys(&mut app, "\x1b");
+        assert_eq!(app.thread.focus, None);
+        keys(&mut app, "\x1b");
+        assert_eq!(app.mode, Mode::Feed);
+    }
+
+    #[test]
+    fn u_in_a_post_opened_from_a_profile_replaces_it_and_keeps_the_return_point() {
+        for from_post in [false, true] {
+            let mut app = App::new();
+            if from_post {
+                keys(&mut app, "\nj");
+            }
+            let origin_mode = app.mode;
+            keys(&mut app, "ut\n");
+            // On "Next goal", dana's reply to marco: `p` focuses marco.
+            keys(&mut app, "p");
+            assert_eq!(app.thread.focus, Some(vec![0]));
+            keys(&mut app, "u");
+            assert_eq!(app.mode, Mode::Profile);
+            assert_eq!(profile(&app).author, "marco_p");
+            assert_eq!(profile(&app).tab, ProfileTab::Posts);
+            assert_eq!(profile(&app).open, None);
+            let origin = profile(&app).origin.clone();
+            assert_eq!(origin == Origin::Feed, !from_post);
+
+            // The same author again: fresh too.
+            keys(&mut app, "t\nu");
+            assert_eq!(profile(&app).author, "marco_p");
+            assert_eq!(profile(&app).tab, ProfileTab::Posts);
+            assert_eq!(profile(&app).comments, Spot::default());
+            assert_eq!(profile(&app).origin, origin);
+
+            keys(&mut app, "q");
+            assert_eq!(app.mode, origin_mode, "the first return point");
+            assert_eq!(app.profile, None);
+            if from_post {
+                assert_eq!(app.thread, Thread::default());
+                assert_eq!(app.shown_index(), Some(app.view[0]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_from_a_profile_keeps_the_selected_comment_after_the_path_shift() {
+        // dana's "They are resting now." is lin's first reply; a reply to lin
+        // goes before it and pushes it to [1, 1].
+        let mut app = App::new();
+        let dead = post_at(&app, "We deleted");
+        keys(&mut app, "utj");
+        assert_eq!(app.profile_entry(), Some(Entry::Comment(dead, vec![1, 0])));
+        keys(&mut app, "\np");
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        keys(&mut app, "rhi\n");
+        assert_eq!(app.status, Some("Reply posted"));
+        assert_eq!(
+            app.posts[dead].comments[1].replies[1].body,
+            "They are resting now."
+        );
+        keys(&mut app, "q");
+        assert_eq!(app.mode, Mode::Profile);
+        assert_eq!(profile(&app).comments.selected, 1);
+        assert_eq!(
+            app.profile_entry(),
+            Some(Entry::Comment(dead, vec![1, 1])),
+            "still dana's comment, at its shifted path"
+        );
+        keys(&mut app, "\n");
+        assert_eq!(app.thread.focus, Some(vec![1, 1]));
+
+        // In u/you's profile, a reply before your selected comment comes
+        // first in the list too (both just now, the same post, pre-order).
+        let mut app = App::new();
+        keys(&mut app, "\nnnnrfirst\n");
+        assert_eq!(app.thread.focus, Some(vec![1, 0]));
+        keys(&mut app, "u");
+        assert_eq!(profile(&app).author, "you");
+        keys(&mut app, "t");
+        assert_eq!(profile_bodies(&app, "you"), ["first"]);
+        keys(&mut app, "\np");
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        keys(&mut app, "rsecond\n");
+        keys(&mut app, "\x1b\x1b");
+        assert_eq!(app.mode, Mode::Profile);
+        assert_eq!(profile_bodies(&app, "you"), ["second", "first"]);
+        assert_eq!(profile(&app).comments.selected, 1, "still on \"first\"");
+        assert_eq!(app.profile_entry(), Some(Entry::Comment(dead, vec![1, 1])));
+        assert_eq!(app.karma_of("you").comments, 2);
+
+        // The post view the profile was opened from follows the shift too.
+        keys(&mut app, "q");
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert_eq!(app.thread.focus, Some(vec![1, 1]), "still on \"first\"");
+        assert_eq!(
+            comment(&app.posts[dead].comments, &[1, 1]).unwrap().body,
+            "first"
+        );
+    }
+
+    #[test]
+    fn the_mouse_in_a_profile() {
+        let mut app = App::new();
+        keys(&mut app, "]]");
+        assert_eq!(app.feed, Feed::All);
+        let feed = back_state(&app);
+        // comms_team's two posts.
+        keys(&mut app, "/u/comms\nu");
+        let feed_with_search = back_state(&app);
+        let hackathon = post_at(&app, "Hackathon 2026");
+        let building = post_at(&app, "New building");
+
+        click_target(&mut app, Target::Vote(1, Vote::Up));
+        assert_eq!(profile(&app).posts.selected, 1);
+        assert_eq!(app.posts[building].vote, Vote::Up);
+        click_target(&mut app, Target::Save(0));
+        assert_eq!(profile(&app).posts.selected, 0);
+        assert!(app.posts[hackathon].saved);
+        assert_eq!(app.status, Some("Post saved"));
+        keys(&mut app, "x");
+        // Stale or out of place: nothing.
+        for target in [
+            Target::Card(2),
+            Target::Vote(2, Vote::Up),
+            Target::Save(2),
+            Target::Entry(0),
+            Target::Author(0),
+            Target::Sort(Sort::New),
+            Target::Density,
+            Target::Feed(Feed::Home),
+            Target::Search,
+            Target::Comment(vec![0]),
+            Target::Reply(vec![0]),
+        ] {
+            let before = snapshot(&app);
+            click_target(&mut app, target.clone());
+            assert_eq!(snapshot(&app), before, "{target:?}");
+        }
+        click_target(&mut app, Target::Card(1));
+        assert_eq!(app.shown_index(), Some(building));
+        assert!(app.posts[building].read);
+        keys(&mut app, "q");
+
+        click_target(&mut app, Target::Tab(ProfileTab::Comments));
+        assert_eq!(profile(&app).tab, ProfileTab::Comments);
+        for target in [
+            Target::Card(0),
+            Target::Vote(0, Vote::Up),
+            Target::Save(0),
+            Target::Entry(1),
+        ] {
+            let before = snapshot(&app);
+            click_target(&mut app, target.clone());
+            assert_eq!(snapshot(&app), before, "{target:?}");
+        }
+        click_target(&mut app, Target::Entry(0));
+        assert_eq!(app.shown_index(), Some(building));
+        assert_eq!(app.thread.focus, Some(vec![0, 0]));
+        keys(&mut app, "\x1b\x1b");
+        click_target(&mut app, Target::Tab(ProfileTab::Posts));
+        assert_eq!(profile(&app).tab, ProfileTab::Posts);
+        keys(&mut app, "q");
+        assert_eq!(back_state(&app), feed_with_search);
+        assert_ne!(feed, feed_with_search);
+
+        // With the help open, a click outside only closes it.
+        keys(&mut app, "u?");
+        let before = snapshot(&app);
+        click_target(&mut app, Target::Card(0));
+        assert_eq!(app.help, None);
+        app.help = Some(Help::default());
+        assert_eq!(snapshot(&app), before);
     }
 }

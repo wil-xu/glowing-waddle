@@ -2028,4 +2028,54 @@ mod tests {
             Item::Group(_) => true,
         }));
     }
+
+    /// "dead code" upvoted and saved, dana's reply to marco downvoted, and
+    /// the post read, through two profiles (opened from the feed and from
+    /// the post view) and a post opened from one.
+    fn vote_from_profiles(app: &mut App) {
+        // dana_k's profile: her post, then her first comment, opened.
+        press(app, "uastz\n");
+        assert_eq!(app.profile.as_ref().unwrap().author, "dana");
+        esc(app);
+        esc(app);
+        assert_eq!(app.mode, crate::app::Mode::Profile);
+        press(app, "q");
+        // marco's profile from the post view, and back.
+        press(app, "\nnu");
+        assert_eq!(app.profile.as_ref().unwrap().author, "marco");
+        press(app, "tjq");
+        esc(app);
+        esc(app);
+        assert_eq!(app.mode, crate::app::Mode::Feed);
+    }
+
+    fn vote_from_the_feed(app: &mut App) {
+        press(app, "as\nnnz");
+        esc(app);
+        esc(app);
+    }
+
+    #[test]
+    fn profiles_leave_the_saved_file_byte_for_byte_the_same() {
+        let dir = TempDir::new("profiles");
+        let with = dir.0.join("with");
+        let without = dir.0.join("without");
+        run(&with, seed(), vote_from_profiles);
+        run(&without, seed(), vote_from_the_feed);
+        let saved = fs::read_to_string(&with).unwrap();
+        assert_eq!(saved, fs::read_to_string(&without).unwrap());
+        assert_eq!(
+            saved,
+            "workit-state 3\n\
+             saved\tEngineering\tdana\tdead code\n\
+             read\tEngineering\tdana\tdead code\n\
+             vote\tup\tEngineering\tdana\tdead code\n\
+             vote\tdown\tEngineering\tdana\tdead code\tmarco\tcongrats\tdana\tthanks\n"
+        );
+        // The next run starts in the feed, with no profile, and writes the
+        // file back the same.
+        let app = run(&with, seed(), |_| {});
+        assert_eq!((app.mode, &app.profile), (crate::app::Mode::Feed, &None));
+        assert_eq!(fs::read_to_string(&with).unwrap(), saved);
+    }
 }
