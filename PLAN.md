@@ -19,6 +19,11 @@ fix whichever one is wrong. Don't let them drift apart.
   commenting on a post and replying to any comment (yours included), saving
   posts and listing them in a Saved feed, and hiding posts, which then show up
   only in a Hidden feed where they can be unhidden.
+- Like Reddit's Edit and Delete under your own comments, `e` (or a click on
+  `Edit`) rewrites a comment you wrote, which then says `edited`, and `D`
+  (or `Delete`) deletes one after a `y`: it disappears, or stays as a
+  `[deleted]` stub when it has replies, so they still read in order (see
+  Editing and deleting your comments).
 - Like Reddit's "Create Post" button, `C` or a click on the sidebar's
   button opens a form where you pick a group, type a title and an optional
   body, and post; you land on your new post, which is then an ordinary post
@@ -62,7 +67,11 @@ fix whichever one is wrong. Don't let them drift apart.
 - Keeping the comments you write. They last for the session only: every run
   starts with the seed tree, and nothing about them (their text, your upvote
   on them, any vote you cast on them, the higher comment count) reaches the
-  state file. Editing or deleting a comment isn't supported either.
+  state file. Editing and deleting them (see Editing and deleting your
+  comments) is session-only too: no edit, `edited` marker, stub or removal
+  ever reaches the file. Editing or deleting someone else's comment, undoing
+  a delete, an edit history, and editing or deleting a comment you wrote in
+  an earlier run (there are none) aren't supported.
 - Keeping the posts you write, for the same reason. Every run starts with
   the seed posts, and nothing about yours (their key, your upvote on them,
   any vote you cast on them, their save, hide or read state, the comments on
@@ -212,8 +221,8 @@ The screen is a header (3 rows), a body, and a footer (1 row).
 - **Footer:** key hints, which change with the mode. There are separate sets
   for the feed, the feed with a kept search, search mode, the post view with
   and without a focused comment, the post view with a find active, the
-  composer, the find bar, the Create a post form, a profile's Posts and
-  Comments tabs and the help overlay. They are
+  composer (replying, commenting or editing), the find bar, the Create a
+  post form, a profile's Posts and Comments tabs and the help overlay. They are
   constants next to `render_footer` (`FEED_HINTS`, `GROUP_HINTS`, ...),
   picked by `hints`. The plain feed set is `a/z vote`, `1-4 sort`, `[/] feed`,
   `/ search`, `s save`, `h hide`, `? help`, `q quit` (72 columns, counting
@@ -276,6 +285,16 @@ The screen is a header (3 rows), a body, and a footer (1 row).
     makes them vaguer. The trade-off: with a comment focused, `r` is found
     through the unfocused set, the `Reply` label or `?`.
 
+  `e edit` and `D delete` are in no set. With both (18 columns) the focused
+  set would be 95. A set of its own, used while one of your comments is
+  focused, would only fit by giving up `/ find` and shortening `vote
+  comment` to `vote` (78), and the footer would change under you as `n`/`p`
+  moved between your comments and other people's, which have neither key.
+  Every comment of yours draws `Edit` and `Delete` labels on its action row
+  instead, right under its body, which do the same on a click, just as the
+  `Reply` label stands in for `r reply`; and `?` lists both keys. The
+  trade-off: `e` and `D` are found through the labels or `?`.
+
   With a find active (the bar closed with Enter on a match) the post view
   shows `n/p match`, `a/z vote comment`, `enter collapse`, `/ edit find`,
   `? help`, `esc clear` (77): the focused set, as a comment is always
@@ -283,8 +302,10 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   `esc` clearing it first, and leaving out `r reply` as that set does. The
   find bar's set is `type find`, `enter keep`, `esc cancel`. The composer's
   set is `type reply`, `enter post`,
-  `esc cancel` when replying to a comment, and `type comment`, `enter post`,
-  `esc cancel` when commenting on the post. The Create a post form's set is
+  `esc cancel` when replying to a comment, `type comment`, `enter post`,
+  `esc cancel` when commenting on the post, and `type edit`, `enter save`,
+  `esc cancel` (35 columns) when editing one of your comments, since Enter
+  saves rather than posts there. The Create a post form's set is
   `↓/↑ group`, `tab title/body`, `enter post`, `esc cancel` (51 columns):
   every key the form has but typing and Backspace, since none of them can be
   guessed and they all fit. It uses `↓/↑` because those are the keys (see
@@ -296,7 +317,10 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   and `Space`). The hints are the same in both views. A status toast
   (green, `✔ …`) replaces the hints until the next key press, left click or
   wheel event (see Mouse). `n`/`p` with a find active show
-  `✔ Match k of N` the same way. A profile has its own two sets, see
+  `✔ Match k of N` the same way. While `D` asks, the row shows
+  ` Delete this comment? ` (white, bold) and `(y/n)` (orange, bold) in
+  place of the hints; the next key press, left click or wheel event answers
+  it, so no toast shows with it. A profile has its own two sets, see
   Profiles.
 - **Responsive:** the left nav shows only when the body is at least 70 columns
   wide, and the right sidebar only at 100 or more.
@@ -438,7 +462,8 @@ In an empty feed, Enter, voting, saving, hiding and `m` do nothing.
 without a kept search; nothing in an empty feed), or a left click on a
 card's `u/<author>`, opens that author's profile. `u` in the post view opens
 the focused comment's author's, or the post's author's when nothing is
-focused, a find active or not. Like the post view, the profile replaces the
+focused, a find active or not (a focused `[deleted]` stub is no one's: `u`
+only toasts `This comment was deleted`). Like the post view, the profile replaces the
 feed column; the header, nav, sidebar and footer stay. Rendered at 110×24,
 `u` then `t` on the frontpage:
 
@@ -488,7 +513,9 @@ feed column; the header, nav, sidebar and footer stay. Rendered at 110×24,
 - **Comments** lists every comment by the author on every post, a hidden
   post included, newest first, ties in seed order (by post, then in
   pre-order within it). Comments under a collapsed ancestor are listed too:
-  collapsing is the post view's state, not the comment's. Each entry is a
+  collapsing is the post view's state, not the comment's. A `[deleted]`
+  stub is no one's, so it is on no Comments tab, u/you's included. Each
+  entry is a
   bordered box like a card (orange when selected): `w/<group> · <post
   title>` cut with `…`, then `▲ <score> ▼ · <age>` colored like a comment's
   votes in the post view, then the body cut to 2 rows with `…` like a card
@@ -496,8 +523,9 @@ feed column; the header, nav, sidebar and footer stay. Rendered at 110×24,
 - **Lists are never stored.** `App::profile_posts` and
   `App::profile_comments` work them out from `posts` whenever they are
   needed, so coming back to a profile shows the posts and comments as they
-  are now: a vote you cast, a comment you wrote (u/you's profile lists it).
-  Only the selection and scroll are kept, as indices (`Spot`).
+  are now: a vote you cast, a comment you wrote (u/you's profile lists it),
+  an edit (its new text) or a delete (gone from u/you's list). Only the
+  selection and scroll are kept, as indices (`Spot`).
 - **Empty tabs** show a centered message in place of the list:
   **"u/<name> hasn't posted yet"** / "Press t to see their comments", or
   **"u/<name> hasn't commented yet"** / "Press t to see their posts".
@@ -506,8 +534,9 @@ feed column; the header, nav, sidebar and footer stay. Rendered at 110×24,
 - **Sidebar.** An About box titled `u/<name>` replaces the feed's About box:
   the post karma (the sum of the current scores of all of the author's
   posts, hidden ones included), the comment karma (the same for their
-  comments), and `N posts · M comments`, how many of each they wrote (hidden
-  posts counted, so N can exceed the Posts tab's count). Scores already
+  comments, `[deleted]` stubs left out), and `N posts · M comments`, how
+  many of each they wrote (hidden posts counted, so N can exceed the Posts
+  tab's count; stubs not counted). Scores already
   include your votes, so your votes count. It has no button. The stacking
   rules on short terminals still apply, and Trending today stays.
 - **Header.** Unchanged, placeholder or kept query included. Search isn't
@@ -552,17 +581,23 @@ the post view itself looks the same, read or not. It shows:
   sibling). Each reply level adds a `│ ` guide. Each comment shows its
   author and age, its wrapped body, `▲ score ▼   Reply   Share`, and a
   trailing guide line. `Reply` opens the composer (see below, and Mouse).
-  `Share` is decorative.
+  `Share` is decorative. Your own comments' action row goes on with
+  `   Edit   Delete`, an edited comment's header ends in ` · edited`, and a
+  deleted one with replies is a `[deleted]` stub (see Editing and deleting
+  your comments).
 - "··· N more comments", where N is `comment_count` minus the comments in the
   tree. It counts the whole tree, so collapsing doesn't change it. A comment
-  you write adds 1 to both, so it doesn't change N either.
+  you write adds 1 to both, and a comment you delete takes 1 from both (a
+  stub, which stays in the tree, takes nothing from either), so neither
+  changes N.
 
 **Comment focus.** When a post is opened, no comment is focused. `n` focuses
 the next visible comment in display order (the first one when nothing is
 focused), and `p` the previous one (nothing when nothing is focused). Both
 stop at the ends, and do nothing on a post without comments. The
-focused comment's header row (`u/<author> · <age>`, and the `[+]` and reply
-count when collapsed) is drawn like the active nav entry: orange on the
+focused comment's header row (`u/<author> · <age>`, ` · edited` on an
+edited comment, `[deleted]` in place of the author on a stub, and the `[+]`
+and reply count when collapsed) is drawn like the active nav entry: orange on the
 highlight background, bold. `Esc` clears the focus and stays in the post; the
 next `Esc` goes back to the feed. `q` and `Backspace` always go back (unless
 the help is open: then `q` closes it, see Help overlay). For a post opened
@@ -589,7 +624,8 @@ post is opened from the feed; votes don't.
 
 **Keeping the focus on screen.** After `n` or `p` moves the focus, the
 composer or the find bar opens (and shrinks the viewport), a submit focuses
-your new comment, or the find moves the focus to a match, the next render
+your new comment, a delete moves the focus on, or the find moves the focus
+to a match, the next render
 scrolls by the least amount that brings the focused
 comment's header row into view, up or down (none if it is already visible,
 or if nothing is focused). It happens once: `n`/`p`, opening the composer
@@ -704,7 +740,8 @@ free-text term, or none when it is blank). A comment matches when its
 **body** contains the phrase, compared as feed search compares free text
 (`fold`: case-insensitive one char at a time, whitespace runs as one space,
 `jalapeño` and `İ` included). Every comment in the tree counts, at any depth,
-under a collapsed ancestor or not, yours included. Authors, the title and
+under a collapsed ancestor or not, yours included (an edited one by its new
+text), except a `[deleted]` stub, which has no text left. Authors, the title and
 the post's body never match. Matches are numbered in tree pre-order, which is
 `CommentPath` order: a parent's path is a prefix of its replies'.
 
@@ -714,7 +751,13 @@ current match is simply `Thread.focus`, and `k` is its number among the
 matches (0 when the focused comment isn't one, which a click with a find
 active can cause, see below). The focus is already shifted by `make_room`,
 so a comment you write can't leave a stale match behind: one that matches
-just becomes a match, the count goes up and the later matches renumber.
+just becomes a match, the count goes up and the later matches renumber. A
+delete or an edit can only take matches away: a removed comment, a stub or
+an edited body that no longer has the phrase stops being one, and the
+later matches renumber. If none is left, the find is cleared (an active
+find always has a match). Otherwise it stays, and the focus goes where the
+delete rule puts it, even onto a comment that isn't a match (`k` is 0
+then, as after a click).
 
 **Typing.** The bar is modal like the composer (see Key bindings). On every
 change of the text, the focus moves to the first match at or after the
@@ -781,6 +824,117 @@ when a post is opened. It is never saved, and the state file doesn't change.
 The renderer clamps the scroll position to the content height (after any
 collapse) and writes it back into `Mode::Post { scroll }`. So `G` followed by
 `k` moves right away, instead of first counting down from `u16::MAX`.
+
+### Editing and deleting your comments (`e`, `D`)
+
+Like Reddit, a comment you wrote this session (`Comment::mine`) can be
+edited and deleted from the post view, and no other can. No seed comment is
+ever yours, so any reply under one of yours is yours too. Rendered at
+110×30 after editing `short`, deleting `my first take` (which has a reply),
+then `D` on `short` again:
+
+```
+│ GROUPS             ││ ▲ 10 ▼   ▤ 10 Comments   ↗ Share   ☆ Save   ···      │╰──────────────────────────────╯
+│ ● w/Engineering    ││ ──────────────────────────────────────────────────── │╭ Trending today ──────────────╮
+│ ● w/RemoteWork     ││ Sort by: Best ▾                                      ││ Mine title                   │
+│ ● w/OfficeLife     ││                                                      ││ w/Engineering · 10 comments  │
+│ ● w/Hackathon      ││ u/ann · 1h ago                                       │╰──────────────────────────────╯
+│ ○ w/Announcements  ││ ann says hi                                          │╭ Popular groups ──────────────╮
+│ ● w/Foodies        ││ ▲ 5 ▼   Reply   Share                                ││ 1  w/Announcements  96k      │
+│ ○ w/DogsOfTheOffice││ │                                                    ││ 2  w/Engineering  48.2k      │
+│ ● w/OncallSurvivors││ [deleted] · just now                                 ││ 3  w/OfficeLife  30.5k       │
+│                    ││ [deleted]                                            ││ 4  w/DogsOfTheOffice  25.1k  │
+│                    ││ │                                                    ││ 5  w/RemoteWork  21.9k       │
+│                    ││ │ u/you · just now                                   │╰──────────────────────────────╯
+│                    ││ │ my follow-up                                       │
+│                    ││ │ ▲ 1 ▼   Reply   Share   Edit   Delete              │
+│                    ││ │ │                                                  │
+│                    ││ u/you · just now · edited                            │
+│                    ││ short, now edited                                    │
+│                    ││ ▲ 1 ▼   Reply   Share   Edit   Delete                │
+╰────────────────────╯╰──────────────────────────────────────────────────────╯
+ Delete this comment? (y/n)
+```
+
+**The action row.** Each of your comments that isn't a stub reads
+`▲ score ▼   Reply   Share   Edit   Delete`: the usual row, then `Edit` and
+`Delete` styled like `Reply` (dim, bold), three blanks apart. Other
+people's comments keep `▲ score ▼   Reply   Share`. A click on `Edit` or
+`Delete` acts like `e` or `D` on that comment, focusing it first (see
+Mouse). Like every row, it is clipped at narrow widths.
+
+**Editing (`e`).** With one of your comments focused, `e` opens the
+composer on it, editing it. It is the composer above in every way (docked
+at the bottom of the post column, 3 text rows, the viewport shrunk and the
+focused header revealed, every printable key typed, Ctrl and Alt chords
+ignored, the mouse ignored) except:
+
+- its title is ` Editing your comment `, and its footer set `type edit`,
+  `enter save`, `esc cancel`;
+- the draft starts as the comment's current body, the cursor at its end, so
+  `<n>/500` counts the prefilled text (your comments have at most 500 chars,
+  so the prefill always fits);
+- Enter on empty or whitespace-only text does nothing, as for a reply.
+  Otherwise the text is trimmed. Equal to the current body, the composer
+  closes and nothing changes (no toast). Different, it becomes the body,
+  the comment is marked `edited` and the toast reads `Comment edited`. The
+  focus stays on the comment, and its path, score, vote, age, replies and
+  collapse state don't change: nothing is inserted or moved. Like a submit,
+  Enter carries the shrunk viewport's scroll on;
+- Esc leaves the comment as it was and restores the scroll from before the
+  composer opened, exactly as for a reply.
+
+`App.editing` says the composer is editing; `r` and a `Reply` click open it
+answering, as before. An edited comment's header reads `u/you · <age> ·
+edited`, the marker in the dim age style, also when collapsed:
+`[+] u/you · <age> · edited (N replies)`. `e` on someone else's comment
+shows the toast `You can only edit your own comments`; with no comment
+focused it does nothing.
+
+**Deleting (`D`).** With one of your comments focused, `D` asks first: the
+footer row shows `Delete this comment? (y/n)` in place of the hints
+(`App.deleting` holds the comment, always the focused one). `y` deletes.
+Any other key press, left click or wheel event cancels and does nothing
+else (`n` doesn't move the focus, `q` doesn't go back, a click on a header
+doesn't focus it); the events the app ignores (moves, releases and the
+rest) don't answer. Ctrl-C still quits. Then:
+
+- **No replies:** the comment is removed from the tree. Its later siblings,
+  and everything under them, move up one index, the reverse of an insert
+  (see Data model). `comment_count` goes down by 1, so `··· N more
+  comments` stays the same.
+- **With replies:** it becomes a `[deleted]` stub in place, at the same
+  path (`Comment::deleted`, its body emptied). Its header reads
+  `[deleted] · <age>` and its body is one dim row, `[deleted]`. It has no
+  action row (no arrows, score, `Reply`, `Share`, `Edit` or `Delete`), and
+  its replies are drawn as usual at their usual depth. `comment_count`
+  doesn't change. The stub is focused with `n`/`p` and collapsed like any
+  comment (by `Enter` or a click on its header), and its `[+]` header still
+  counts its replies.
+- **A stub left with no replies is removed too.** Deleting the last reply
+  under a stub removes the stub as well, as a leaf delete would, and so on
+  up the tree; `comment_count` goes down by the number of comments removed.
+- **The focus.** A stub keeps it. When comments are removed, it moves to
+  the comment that took the topmost removed one's place among its siblings,
+  else the previous sibling, else the parent, and with none of those (the
+  post's last comment) nothing is focused. The new focus is revealed once,
+  like `n`/`p`.
+- The toast reads `Comment deleted`. `D` on someone else's comment shows
+  `You can only delete your own comments`; with no comment focused it does
+  nothing.
+
+**Stubs are no one's.** On a focused stub, `a`/`z` (no vote, no score
+change), `r`, `e`, `D` and `u` are refused with the toast `This comment was
+deleted`. `s`, `m` and `c` still act on the post, and the scrolling keys,
+`n`/`p`, `Enter`, `/` and `?` work as on any comment. A stub never matches a
+find, isn't on u/you's Comments tab and isn't counted in u/you's comment
+karma or comment count. It stays `mine`, so like everything of yours it is
+never saved.
+
+`e`, `D` and `y` are typed like any printable key in search mode, the
+composer, the find bar and the Create a post form, do nothing in the feed
+and in a profile (`y` does nothing in the post view either, unless `D`
+asked), and are swallowed while the help is open.
 
 ### Create a post (`C`)
 
@@ -925,7 +1079,7 @@ right after `?` on the frontpage:
 │                    │   Tab            next sort                                      │cements · 332 comme… │
 │                    │   [/]            previous / next feed                           │─────────────────────╯
 │                    │   /              search, editing a kept search                  │
-╰────────────────────╰──────────────────────────────────────────────────── 1-18 of 108 ╯
+╰────────────────────╰──────────────────────────────────────────────────── 1-18 of 112 ╯
  j/k scroll  g/G top/bottom  ?/esc close
 ```
 
@@ -942,8 +1096,10 @@ right after `?` on the frontpage:
   leave out, included), Mouse lists `click Create` (the sidebar's button),
   `click u/name` and `click entry`, and says that `click tab` also switches
   a profile's tab, and Create a post lists `type`, `↓/↑`, `Tab, Shift-Tab`,
-  `Backspace`, `enter` and `esc`. None of the new rows is wider than the old
-  widest, so the box is still 67 columns.
+  `Backspace`, `enter` and `esc`. Post view lists `e` (`edit your focused
+  comment`) and `D` (`delete your focused comment, y to confirm`), and
+  Mouse `click Edit` and `click Delete`. None of the new rows is wider than
+  the old widest, so the box is still 67 columns.
 - **Order.** The section for the mode it was opened from comes first (Feed,
   Post view or Profile; a post opened from a profile is the post view),
   then the others in table order. It never opens from search mode, the
@@ -965,8 +1121,8 @@ right after `?` on the frontpage:
   it to the content height and writes it back on every frame, as in the post
   view, so `G` then `k` moves at once, and after a resize the scroll fits the
   new box: never past the last line, and none at all when everything fits. When there is more than fits, the bottom border
-  shows the lines in view, `1-18 of 108` at 80×24. The 108 lines fit whole
-  from 114 rows.
+  shows the lines in view, `1-18 of 112` at 80×24. The 112 lines fit whole
+  from 118 rows.
 - **Modal.** The help sits on top of the mode and leaves it alone. Closing
   it returns to exactly the screen it was opened from: mode, feed, sort,
   kept search, selection, `offset`, view, post scroll, focus and collapse,
@@ -994,7 +1150,7 @@ right after `?` on the frontpage:
 struct Group   { name, description, members, online, joined: bool }
 struct Comment { author: &'static str, body: Cow<'static, str>, score,
                  hours_ago, replies: Vec<Comment>, vote: Vote,
-                 mine: bool }
+                 mine: bool, edited: bool, deleted: bool }
 struct Post    { group: usize, author: &'static str,
                  title: Cow<'static, str>, body: Cow<'static, str>,
                  flair: Option<&str>, score, hours_ago, comment_count: u32,
@@ -1009,7 +1165,8 @@ enum Vote { Up, None /* default */, Down }
   `comments.len()` or `Comment::total()`. The post view shows the difference
   as "N more comments". A comment you write adds 1 to `comment_count` as
   well as to the tree, so the card shows the new total and the difference
-  stays the same.
+  stays the same. A delete takes from both the number of comments it
+  removes (none for a stub, which stays in the tree).
 - **Posts have no ID.** While running, they're identified by their index in
   `App.posts`. An index never changes once a post has it: the only change to
   the list while running is a post you write, appended at the end, and
@@ -1029,16 +1186,20 @@ enum Vote { Up, None /* default */, Down }
   the find matches, over the whole tree, collapsed or not, in the same
   pre-order, and is called afresh each time, never stored. A vote just
   follows the focused path down the tree.
-- **How paths stay valid.** The only change to a tree while running is a
-  comment you write, inserted at index 0 of its parent's list. That moves
-  every later sibling up one index, and with it every descendant of one,
-  since a descendant's path starts with its ancestor's. Nothing else moves:
-  ancestors, earlier siblings and other branches keep their paths. Paths
+- **How paths stay valid.** A tree changes shape while running in only two
+  ways: a comment you write, inserted at index 0 of its parent's list, and
+  a delete that removes one of yours (with any `[deleted]` stubs above it
+  left with no replies). An insert moves every later sibling up one index,
+  and with it every descendant of one, since a descendant's path starts
+  with its ancestor's; a removal moves them down one. Nothing else moves:
+  ancestors, earlier siblings and other branches keep their paths. An edit
+  and a delete that leaves a stub change no path. Paths
   are held in only three places: `Thread.focus`, `Thread.collapsed` and the
   last frame's click regions (plus the copy of the thread in `Find.before`
-  while the find bar is open, when no comment can be written; Enter empties
-  it; and the post view a profile was opened from, kept whole in
-  `Origin::Post` to go back to). A profile's Comments tab holds no path: its
+  while the find bar is open, when no comment can be written or deleted;
+  Enter empties it; `App.deleting` while `D` asks, when the next event
+  answers before anything can move; and the post view a profile was opened
+  from, kept whole in `Origin::Post` to go back to). A profile's Comments tab holds no path: its
   selection and scroll are indices into a list worked out afresh. The find's matches aren't among them: they are worked out from the
   tree each time, and the current match is `Thread.focus`. Before anything
   reads them again, the submit
@@ -1058,6 +1219,26 @@ enum Vote { Up, None /* default */, Down }
   next frame records them afresh. Paths stay plain paths and seed comments
   get no ID: the shift is a few lines in one place, and every other rule
   (pre-order walk, stale-region checks, persistence keys) is unchanged.
+- **After a delete** that removes comments, with `top` the topmost one
+  removed, `Thread::close_gap(top, next)` is the reverse: `unshift` drops
+  every path that starts with `top` (the removed comments' own entries in
+  `collapsed`) and takes 1 at position `top.len() - 1` from every path that
+  starts with `top`'s parent and has a higher index there. A focus on a
+  removed comment goes to `next` instead, which `successor` works out from
+  the tree after the removal (the comment now at `top`, else the previous
+  sibling, else the parent, else none) and is revealed once. The delete
+  closes the gap in the open thread and in a kept `Origin::Post` thread on
+  the same post (whose focus, if it was on a removed comment, moves by the
+  same rule), and puts a profile's Comments selection and scroll back on
+  the entries they were on (`kept_entries` notes them by post and path
+  before, `follow_profile_comments` finds them after, through `unshift`).
+  An entry no longer in the list, removed or now a stub, keeps its index
+  instead, so the entry that took its place is selected, or the new last
+  one, and the scroll is clamped to the selection; an empty tab is fine.
+  It also clears a find that has no match left (the open one, and one kept
+  in `Origin::Post` on the same post), and drops the click regions, as a
+  submit does. A stub moves no path, so only the profile, the find and the
+  regions need it.
 - **Comment text.** `author` stays `&'static str`: seed authors are literals
   and yours is the constant `YOU` (`"you"`, the same one the header draws as
   `u/you`). `body` is a `Cow<'static, str>`: `Borrowed` for the seed, so the
@@ -1069,7 +1250,13 @@ enum Vote { Up, None /* default */, Down }
   walk, the renderer and the key code to handle both, while yours behave
   exactly like seed comments apart from persistence. `mine` marks them; it
   is what keeps them out of the state file, rather than the author's name,
-  so a seed comment by someone called `you` is still saved.
+  so a seed comment by someone called `you` is still saved. An edit sets
+  `body` to a new `Owned` string and `edited`. A delete that keeps a stub
+  sets `deleted` and empties `body` (`Borrowed("")`), and leaves `author`,
+  `mine` and the rest alone: `deleted` is what makes it no one's (header,
+  profiles, karma, find, the refused keys), and `mine` still keeps it and
+  its replies out of the state file. `Comment::editable` (`mine` and not
+  `deleted`) is what `e`, `D` and the `Edit`/`Delete` labels need.
 - **Post text.** `author` stays `&'static str`, as for comments: seed authors
   are literals and yours is `YOU`. `title` and `body` are
   `Cow<'static, str>`, for the same reasons as `Comment::body`: `Borrowed`
@@ -1089,9 +1276,10 @@ enum Vote { Up, None /* default */, Down }
   post by someone called `you` is still saved. It changes nothing else
   except New's tie-break (see Sorts).
 - **Comments are built with `c(…)`** (and `.with(replies)`), which sets
-  `vote` to `Vote::None` and `mine` to false, and keeps the seed as readable
-  as before. The tests use the same helpers. `Comment::yours(body)` builds
-  one of yours: `u/you`, `hours_ago` 0, `vote` `Up`, `score` 1, `mine`.
+  `vote` to `Vote::None` and `mine`, `edited` and `deleted` to false, and
+  keeps the seed as readable as before. The tests use the same helpers.
+  `Comment::yours(body)` builds one of yours: `u/you`, `hours_ago` 0,
+  `vote` `Up`, `score` 1, `mine`, not edited or deleted.
 - **Ages:** stored as `hours_ago`, not timestamps, so ordering and the tests
   are deterministic.
 - **Groups:** 8 groups. Six start joined: Engineering, RemoteWork, OfficeLife,
@@ -1112,23 +1300,25 @@ enum Vote { Up, None /* default */, Down }
 
 | Field | Meaning |
 |---|---|
-| `groups`, `posts` | seed data, with the state file applied by `main` before the first frame. `posts` is mutated in place by votes, saves, hides, reads (opening a post, `m`) and the comments you write (inserted into `comments`, and `comment_count` + 1), and grows by the posts you write (appended, so no index changes); `groups[g].joined` by `J` |
+| `groups`, `posts` | seed data, with the state file applied by `main` before the first frame. `posts` is mutated in place by votes, saves, hides, reads (opening a post, `m`), the comments you write (inserted into `comments`, and `comment_count` + 1), your edits (a new `body`, `edited`) and deletes (a comment removed with `comment_count` down as many, or turned into a stub), and grows by the posts you write (appended, so no index changes); `groups[g].joined` by `J` |
 | `view: Vec<usize>` | indices into `posts` after feed filter, search and sort. Changed only by a rebuild, except that `h` removes the card it takes out of the feed (see Selection behavior). Marking a post read or unread never changes it |
 | `selected` | index into `view` |
 | `offset` | first card (or compact row) drawn. Maintained by the renderer (see Scrolling) |
 | `density: Density` | `Card` (the default) or `Compact`. Toggled by `v` and the view switch, never by a rebuild, and not saved |
 | `sort: Sort` | `Hot`, `New`, `Top`, `Rising`. Set to `New` by posting |
 | `feed: Feed` | `Home`, `Popular`, `All`, `Saved`, `Hidden`, `Group(usize)`. Set to the post's group by posting |
-| `mode: Mode` | `Feed`, `Search`, `Profile` (a profile, see `profile`), `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open; `scroll` is the shrunk viewport's, which a submit carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to), `Create` (the Create a post form in place of the feed column; the feed underneath is left alone, so Esc returns to it as it was). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft`, the find in `find`, the form in `form`, the profile in `profile`. The post the post view shows is `shown_index()`: `profile.open` when set, else `view[selected]` |
+| `mode: Mode` | `Feed`, `Search`, `Profile` (a profile, see `profile`), `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open, answering or, with `editing` set, editing; `scroll` is the shrunk viewport's, which a submit or a save carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to), `Create` (the Create a post form in place of the feed column; the feed underneath is left alone, so Esc returns to it as it was). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft` (and whether it edits in `editing`, so `Mode::Compose` keeps its shape), the `D` question in `deleting`, the find in `find`, the form in `form`, the profile in `profile`. The post the post view shows is `shown_index()`: `profile.open` when set, else `view[selected]` |
 | `query: String` | search text, raw as typed. Kept after leaving search mode with Enter. Cleared by posting |
 | `search: Query` | `query` parsed into free-text terms and filters (`groups`, `authors`, `flairs` and `states`, the `is:` values). Re-parsed on every rebuild of `view`, and used both to filter and to highlight |
 | `help: Option<Help>` | the `?` overlay: `None` when closed (at startup), else `Help { scroll: u16 }`. While it is open, keys and clicks go to it and `mode` is left as it was. `scroll` is clamped by the renderer. Not saved |
-| `hits: Option<Hits>` | where the most recent frame drew each clickable thing, written by the renderer on every frame. `None` until the first frame (see Mouse). A submit empties its regions |
-| `draft: String` | the composer's text, raw as typed, at most 500 chars. Emptied when the composer opens, on Esc and on a submit. Only used in `Mode::Compose`. What it answers is `thread.focus`, which can't change while the composer is open |
+| `hits: Option<Hits>` | where the most recent frame drew each clickable thing, written by the renderer on every frame. `None` until the first frame (see Mouse). A submit and a delete empty its regions |
+| `draft: String` | the composer's text, raw as typed, at most 500 chars. Emptied when the composer opens to answer, set to the comment's body when it opens to edit, and emptied on Esc and on a submit or save. Only used in `Mode::Compose`. What it answers, or edits, is `thread.focus`, which can't change while the composer is open |
+| `editing: bool` | the composer is editing the focused comment (`e` or an `Edit` click) rather than answering it: its title, footer set and what Enter does. Set when it opens to edit, cleared when it opens to answer, on Esc and on a save. Not saved |
+| `deleting: Option<CommentPath>` | while `D` (or a `Delete` click) asks `Delete this comment? (y/n)`: the comment asked about, always the focused one. Taken by the next key press, left click or wheel event, and only `y` deletes. Not saved |
 | `find: Option<Find>` | find in comments: `None` with no find, else `Find { text, before }`, while the bar is open (`Mode::Find`) or the find is active (the post view, after Enter on a match). `text` is raw as typed, at most `MAX_FIND_CHARS` = 100 chars. `before` is the thread from when `/` opened the bar, for Esc, and empty once the bar closes. The matches and the current match aren't stored (see Find in comments). Cleared when a post is opened and when you go back to the feed or a profile; moved into `Origin::Post` when `u` opens a profile from the post view, and back when you return. Not saved |
 | `form: PostForm` | the Create a post form: `group` (an index into `groups`), `title` and `body` (raw as typed, at most `MAX_TITLE_CHARS` = 300 and `MAX_BODY_CHARS` = 2000 chars) and `field: Field` (`Title`, the default, or `Body`), the focused one. Set afresh when the form opens (empty, on the starting group) and reset to the default on Esc and on a post. Only used in `Mode::Create`. Not saved |
-| `thread: Thread` | the open post's comment state: `focus: Option<CommentPath>`, `collapsed: HashSet<CommentPath>` (see Data model, and how a submit shifts both) and `reveal: bool` (set when `focus` moves by `n`/`p` or a submit, cleared by the renderer once it has scrolled). Reset to the default whenever a post is opened, except that `Enter` on a profile's comment focuses it and asks for a reveal, with nothing collapsed. Moved into `Origin::Post` when `u` opens a profile from the post view. Only read in the post view and the composer |
-| `profile: Option<Profile>` | the open profile, also while a post opened from it is shown: `Profile { author, tab, posts, comments, origin, open }`. `tab` is `ProfileTab::Posts` or `Comments`; `posts` and `comments` are each tab's `Spot { selected, offset }`, indices into its list, `offset` maintained by the renderer; `origin` is the one return point, `Origin::Feed` or `Origin::Post { scroll, thread, find }` (the post view it was opened from, whole); `open` is the post opened from the profile (an index into `posts`) while the post view shows it, else `None`. The lists themselves aren't stored (see Profiles). `None` in the feed and in a post view opened from the feed. Not saved |
+| `thread: Thread` | the open post's comment state: `focus: Option<CommentPath>`, `collapsed: HashSet<CommentPath>` (see Data model, and how a submit or a delete shifts both) and `reveal: bool` (set when `focus` moves by `n`/`p`, a submit or a delete, cleared by the renderer once it has scrolled). Reset to the default whenever a post is opened, except that `Enter` on a profile's comment focuses it and asks for a reveal, with nothing collapsed. Moved into `Origin::Post` when `u` opens a profile from the post view. Only read in the post view and the composer |
+| `profile: Option<Profile>` | the open profile, also while a post opened from it is shown: `Profile { author, tab, posts, comments, origin, open }`. `tab` is `ProfileTab::Posts` or `Comments`; `posts` and `comments` are each tab's `Spot { selected, offset }`, indices into its list, `offset` maintained by the renderer; `origin` is the one return point, `Origin::Feed` or `Origin::Post { scroll, thread, find }` (the post view it was opened from, whole, its paths kept valid across a submit or a delete on the same post); `open` is the post opened from the profile (an index into `posts`) while the post view shows it, else `None`. The lists themselves aren't stored (see Profiles). `None` in the feed and in a post view opened from the feed. Not saved |
 | `status: Option<&'static str>` | toast text. Every toast in it is a fixed string. Cleared on the next key press, left click or wheel event |
 | `match_toast: Option<(usize, usize)>` | the `Match k of N` toast after `n`/`p` with a find active, kept apart so `status` stays a fixed string. Shown and cleared like `status`, which wins if both are set (they never are) |
 | `karma: u32` | fixed at 1,337 (shown as `1.3k`). Votes don't change it |
@@ -1304,13 +1494,24 @@ current feed and sort, and the view updates on every keystroke.
   `thread` (focus, collapsed set, reveal) and `find`. Going back puts them
   back, so `Esc` and `q` then behave as they did. A reply written in a post
   opened from the profile shifts the kept thread's paths if it is the same
-  post (see Data model), so the focus still names the same comment.
+  post (see Data model), so the focus still names the same comment, and a
+  delete there closes the gap the same way: the same comments are focused
+  and collapsed when you go back, and a kept focus on a comment that was
+  removed moves by the delete's focus rule (see Editing and deleting your
+  comments) and is revealed.
 - **Going back to a profile keeps its place.** A profile's lists are worked
   out afresh, so they show what changed meanwhile, while each tab keeps its
-  `Spot`. The lists only ever grow (nothing in a profile or its post view
-  hides a post), and only by a comment you write, so the indices stay valid;
-  the submit moves the Comments selection and scroll onto the same entries
-  when your new comment lands before them in the list.
+  `Spot`. Posts never changes (nothing in a profile or its post view hides
+  a post). Comments grows by a comment you write and, on u/you's profile
+  only, shrinks by a delete (a removed comment, or one left as a stub, is
+  no longer listed; other people's lists keep the same comments, whatever
+  paths moved). Both keep the selection and scroll on the entries they
+  were on: the submit moves them when your new comment lands before them,
+  and the delete when a comment before them goes. If the selected entry
+  itself went, the entry that took its index is selected, or the new last
+  one, and the scroll is clamped to the selection. An empty tab is fine
+  (its message shows, and `Enter` does nothing). An edit only changes the
+  text shown.
 - **These rules differ on purpose.** You change feed, sort or search to get a
   new list, so landing at its top is expected. You vote on a card while
   looking at it, so it should stay put. Hiding is different again: you hide a
@@ -1321,17 +1522,17 @@ current feed and sort, and the view updates on every keystroke.
 ## Key bindings
 
 **Global:** Ctrl-C quits from any mode, including search, the composer, the
-find bar, the Create a post form and with the help open. Like `q` in the feed, it saves the state file (see
+find bar, the Create a post form, with the help open and while `D` asks. Like `q` in the feed, it saves the state file (see
 Persistence).
 
 | Key | Feed | Post view |
 |---|---|---|
-| `u` | open the selected post's author's profile (does nothing in an empty feed) | open the focused comment's author's profile, or the post's author's with none focused, a find active or not |
+| `u` | open the selected post's author's profile (does nothing in an empty feed) | open the focused comment's author's profile, or the post's author's with none focused, a find active or not. On a `[deleted]` stub: the toast `This comment was deleted` |
 | `j`/`↓`, `k`/`↑` | select next / prev | scroll 1 line |
 | `PgDn` / `PgUp` | move 5 posts (cards or rows) | scroll 10 lines |
 | `Space` | — | scroll 10 lines |
 | `g`/`Home`, `G`/`End` | first / last card | top / bottom |
-| `a` / `z` | upvote / downvote | same, for the focused comment, or the post with none focused |
+| `a` / `z` | upvote / downvote | same, for the focused comment, or the post with none focused. On a stub: no vote, the toast `This comment was deleted` |
 | `n` / `p` | — | focus next / previous visible comment. With a find active: the next / previous match, wrapping, with a `Match k of N` toast |
 | `s` | save / unsave (toast) | same, always for the post |
 | `h` | hide / unhide (toast: `Post hidden` / `Post unhidden`). Does nothing in an empty feed | — |
@@ -1340,7 +1541,10 @@ Persistence).
 | `v` | switch between the Card and Compact views (toast: `Compact view` / `Card view`). Works in every feed, an empty one included, and with a kept search | — |
 | `c` | "Link copied to clipboard!" toast | same, always for the post |
 | `C` | open the Create a post form (see Create a post). Works in every feed, an empty one included, in both views, with or without a kept search | — |
-| `r` | — | open the composer: a reply to the focused comment, or a top-level comment with none focused |
+| `r` | — | open the composer: a reply to the focused comment, or a top-level comment with none focused. On a stub: the toast `This comment was deleted` |
+| `e` | — | edit the focused comment, one of yours, in the composer, prefilled with its body (see Editing and deleting your comments). Someone else's: the toast `You can only edit your own comments`; a stub: `This comment was deleted`; none focused: nothing |
+| `D` | — | delete the focused comment, one of yours, after `Delete this comment? (y/n)`. Someone else's: the toast `You can only delete your own comments`; a stub: `This comment was deleted`; none focused: nothing |
+| `y` | — | while `D` asks, delete; otherwise nothing. While `D` asks, every other key just cancels (Ctrl-C still quits) |
 | `Enter` | open post, marking it read (does nothing in an empty feed) | collapse / expand the focused comment (nothing with none focused) |
 | `1`-`4` / `Tab` | set / cycle sort | — |
 | `[` / `]` | prev / next feed | — |
@@ -1376,7 +1580,7 @@ on a card's action row stays decorative.
 | `?` | open the help |
 | `Esc`, `q`, `Backspace` | go back to where the profile was opened from (`q` never quits here) |
 | Ctrl-C | quit, as everywhere |
-| anything else | nothing: `u`, `h`, `J`, `1`-`4`, `Tab`, `[`, `]`, `/`, `r`, `n`, `p` and Space included |
+| anything else | nothing: `u`, `h`, `J`, `1`-`4`, `Tab`, `[`, `]`, `/`, `r`, `n`, `p`, `e`, `D`, `y` and Space included |
 
 In an empty tab, `Enter`, `a`, `z`, `s`, `m` and `c` do nothing. A post
 opened from a profile takes the post view's keys above, with "back to feed"
@@ -1386,7 +1590,7 @@ of the old one.
 **Search mode:**
 
 - Every printable key, including `q`, `j`, `J`, `h`, `m`, `u`, `v`, `n`, `p`, `r`,
-  `C`, `?`, `/` and digits, is typed into the query. Phrases and the `w/`, `u/`,
+  `e`, `D`, `y`, `C`, `?`, `/` and digits, is typed into the query. Phrases and the `w/`, `u/`,
   `flair:` and `is:` filters are described under Search.
 - Known limitation: modifiers are ignored here, so a Ctrl or Alt chord
   (Ctrl-W, Ctrl-U, Alt-x) is typed as its plain letter (`w`, `u`, `x`).
@@ -1406,10 +1610,11 @@ of the old one.
 | `?`, `Esc`, `q` | close, back to exactly where it was opened |
 | anything else | nothing (it never reaches the screen underneath) |
 
-**Composer** (`r` or a `Reply` click in the post view):
+**Composer** (`r` or a `Reply` click in the post view, and `e` or an `Edit`
+click to edit one of your comments, prefilled with its body):
 
 - Every printable key, including `q`, `j`, `k`, `r`, `n`, `p`, `a`, `z`,
-  `s`, `c`, `C`, `h`, `m`, `u`, `v`, `J`, `g`, `G`, `?`, `/`, space and digits, is typed into
+  `s`, `c`, `C`, `h`, `m`, `u`, `v`, `J`, `g`, `G`, `e`, `D`, `y`, `?`, `/`, space and digits, is typed into
   the draft, and none of them acts. Only unmodified or Shift-modified keys
   count: Shift is how capitals and symbols arrive. Any key with Ctrl, Alt or
   another modifier (Ctrl-W, Ctrl-U, Alt-x, Ctrl-Backspace, Alt-Enter) does
@@ -1418,18 +1623,20 @@ of the old one.
   printable keys are ignored.
 - Backspace deletes one char (`ñ` or `°` included), and does nothing on an
   empty draft.
-- There are no newlines: Enter submits (see Submitting), and does nothing
-  on a draft that is empty or only whitespace.
+- There are no newlines: Enter submits (see Submitting), or saves the edit
+  (see Editing and deleting your comments), and does nothing on a draft
+  that is empty or only whitespace.
 - Tab, the arrow keys and every other key do nothing.
-- Esc discards the draft and returns to the post view with the same focus
-  and the exact scroll from before the composer opened, even if opening it
-  scrolled to keep the focused header visible.
+- Esc discards the draft (an edit leaves the comment as it was) and returns
+  to the post view with the same focus and the exact scroll from before the
+  composer opened, even if opening it scrolled to keep the focused header
+  visible.
 
 **Find bar** (`/` in the post view):
 
 | Key | Find bar |
 |---|---|
-| any printable key (`n`, `p`, `q`, `j`, `r`, `m`, `u`, `C`, `?`, `/`, space, digits included), unmodified or with Shift | typed, up to 100 chars (chars, not bytes); the focus moves to the first match from where it was when the bar opened |
+| any printable key (`n`, `p`, `q`, `j`, `r`, `m`, `u`, `e`, `D`, `y`, `C`, `?`, `/`, space, digits included), unmodified or with Shift | typed, up to 100 chars (chars, not bytes); the focus moves to the first match from where it was when the bar opened |
 | `Backspace` | delete one char (nothing on empty text) |
 | `Enter` | close the bar; the find stays active on a match, and is dropped with blank text or no match |
 | `Esc` | cancel: no find, and the focus, collapsed set and scroll from before `/` |
@@ -1445,7 +1652,7 @@ it does nothing.
 
 | Key | Create a post |
 |---|---|
-| any printable key (`q`, `j`, `k`, `a`, `z`, `s`, `h`, `m`, `v`, `c`, `C`, `J`, `r`, `n`, `p`, `g`, `G`, `?`, `/`, `[`, `]`, space, digits included), unmodified or with Shift | typed into the focused field, up to 300 chars in Title and 2000 in Body (chars, not bytes); none of them acts. Control characters aren't typed |
+| any printable key (`q`, `j`, `k`, `a`, `z`, `s`, `h`, `m`, `v`, `c`, `C`, `J`, `r`, `n`, `p`, `e`, `D`, `y`, `g`, `G`, `?`, `/`, `[`, `]`, space, digits included), unmodified or with Shift | typed into the focused field, up to 300 chars in Title and 2000 in Body (chars, not bytes); none of them acts. Control characters aren't typed |
 | `Tab`, `BackTab` (Shift-Tab) | move the focus between Title and Body |
 | `↓` / `↑` | next / previous group in seed order, wrapping, joined or not |
 | `Backspace` | delete one char from the focused field (nothing on an empty one; it never moves to the other field) |
@@ -1473,7 +1680,10 @@ are ignored completely, so they don't even clear the toast. A left press or
 a wheel event clears the toast first, as a key press does, even when it
 lands on nothing. In search mode and while the composer, the find bar or the
 Create a post form is open every mouse event is ignored, clicks and the
-wheel included, and so is any event before the first frame is drawn. `handles_mouse` is that rule, and
+wheel included, and so is any event before the first frame is drawn. While
+`D` asks `Delete this comment? (y/n)`, a left press or a wheel event only
+cancels it (and clears nothing else, there being no toast): it doesn't
+focus, collapse, reply or scroll. `handles_mouse` is that rule, and
 `on_mouse` checks it first, so an event it rejects changes no state.
 
 | Where | Feed | Post view |
@@ -1492,6 +1702,8 @@ wheel included, and so is any event before the first frame is drawn. `handles_mo
 | the sidebar's "Create Post" button (Home, Popular, All, Saved, Hidden), exactly its 13 drawn cells | open the Create a post form, like `C` | drawn, does nothing |
 | a comment's header row (`u/<author> · <age>`, `[+]` headers included), across the post box | not drawn | focus it. If it is already focused, collapse / expand it, like `Enter` |
 | a comment's `Reply` label, exactly its 5 cells | not drawn | focus that comment and open the composer for it, in one click, like `r`. On the focused comment it just opens the composer |
+| the `Edit` label on one of your comments, exactly its 4 cells | not drawn | focus that comment and open the composer to edit it, like `e` |
+| the `Delete` label on one of your comments, exactly its 6 cells | not drawn | focus that comment and ask `Delete this comment? (y/n)`, like `D` |
 | the wheel, anywhere | select the next / previous card or row, like `j` / `k` | scroll 3 lines, clamped like `j` / `k` |
 
 In a profile:
@@ -1518,14 +1730,15 @@ horizontal scroll) are ignored here too, and cause no redraw.
 row, every border outside a card, the logo, the user and karma, the sidebar
 apart from "Create Post" (the group feeds' Join button included, which
 stays unclickable: `J` toggles it) and the footer. In the post view only comment
-headers and `Reply` labels are clickable: bodies, the rest of the action
-rows (the arrows, the blanks and `Share`, which stays decorative), the post
-itself, the nav and the search box do nothing. The nav isn't drawn below 70 columns, and then
+headers and the `Reply`, `Edit` and `Delete` labels are clickable: bodies,
+the rest of the action rows (the arrows, the blanks and `Share`, which
+stays decorative), a stub's `[deleted]` row, the post itself, the nav and
+the search box do nothing. The nav isn't drawn below 70 columns, and then
 nothing in it is clickable.
 
 A click never scrolls by itself. Focusing a comment by clicking its header
-doesn't set `Thread.reveal`, since it is already on screen. A click on
-`Reply` opens the composer, and that may scroll, by the least amount that
+(or its `Delete` label) doesn't set `Thread.reveal`, since it is already on
+screen. A click on `Reply` or `Edit` opens the composer, and that may scroll, by the least amount that
 keeps the comment's header above the composer (see the composer in Post
 view). Esc then restores the scroll from before the click. Collapsing by click
 works like `Enter`: it only removes rows below the header, and the renderer
@@ -1538,7 +1751,8 @@ drawing order, and `max_scroll`, the scroll clamp of what the wheel scrolls
 `Card(i)`, `Vote(i, Vote)`, `Save(i)` or `Author(i)` with `i` an index into
 `view`, or into a profile's Posts on a profile (a compact row records the
 first three), `Sort(Sort)`, `Density` (the view switch), `Feed(Feed)`,
-`Search`, `Comment(CommentPath)`, `Reply(CommentPath)`, `Tab(ProfileTab)`
+`Search`, `Comment(CommentPath)`, `Reply(CommentPath)`, `Edit(CommentPath)`,
+`Delete(CommentPath)` (the labels on your comments' action rows), `Tab(ProfileTab)`
 (a profile's tab label), `Entry(i)` (a comment entry, by index into the
 Comments tab's list), `CreatePost` (the sidebar's button) or `Help` (the
 help's box). A click takes the last region containing the cell,
@@ -1548,8 +1762,8 @@ recorded after the card or row, win over it.
 - Regions cover only what was drawn: nav rows only when the nav is drawn and
   only the rows that fit, a clipped card's visible part, arrows and Save
   labels only when their row is drawn, comment headers and `Reply`
-  labels only inside the scrolled viewport (above the composer or the find
-  bar when one is open), and "Create Post" only when the sidebar is drawn
+  labels (and `Edit` and `Delete`) only inside the scrolled viewport (above
+  the composer or the find bar when one is open), and "Create Post" only when the sidebar is drawn
   (100 columns and up), on a feed that draws it, and only when its row is
   inside the About box (not cut off on a short terminal). Everything is clipped like the widgets, so a click
   follows the responsive layout, the feed offset and the post-view scroll.
@@ -1573,10 +1787,16 @@ recorded after the card or row, win over it.
   when it is cut off entirely. Collapsed comments have no action row and so
   no `Reply`. The regions are also recorded while the composer is open, for
   the shorter viewport, though no click reaches them.
+- `Edit` and `Delete` are recorded exactly as `Reply` is: their columns come
+  from the same action row in `comment_lines` (each label a span of its
+  own, returned with `Reply`'s in `Actions`), only the drawn cells, clipped
+  to the text area at narrow widths, none when cut off, in the post view
+  only, and only on your comments that aren't stubs (a stub has no action
+  row, so no `Reply` either).
 - `on_mouse` decides what a target does from the mode: card, author, sort,
   view switch, nav, search and `CreatePost` targets only act in the feed,
-  `Comment` and `Reply` only in the post view (a find active or not: it
-  stays active), `Tab`, `Entry` and the card targets in a profile
+  `Comment`, `Reply`, `Edit` and `Delete` only in the post view (a find
+  active or not: it stays active), `Tab`, `Entry` and the card targets in a profile
   (`on_profile_click`, the card targets only on Posts and `Entry` only on
   Comments), and nothing in search mode, the composer, the find bar or the
   form. `CreatePost` also does nothing on a group feed, where the button
@@ -1585,9 +1805,11 @@ recorded after the card or row, win over it.
   no longer applies, such as a card index past the end of `view` or of the
   profile's list, a region from the profile's other tab, or a comment
   hidden under a collapsed ancestor, so a stale region can't break the
-  focus invariants. A submit
+  focus invariants; `Edit` and `Delete` also need the comment to be yours
+  and not a stub. A submit
   shifts paths (see Data model), so it drops the last frame's regions
-  rather than leave any that name a path from before the insert.
+  rather than leave any that name a path from before the insert, and a
+  delete does the same.
 - The wheel in the post view clamps to `max_scroll` straight away, and the
   renderer clamps again as it does for `j`. So does the wheel in the help
   (before the first frame after `?`, against the stale `max_scroll`, which
@@ -1652,7 +1874,17 @@ never by the author's name. From that:
   At load time there are none anyway (`main` loads before the first
   frame), but the code doesn't rely on it.
 
-A seeded comment that one of yours pushed to a later index still saves
+**Edits and deletes are never saved either.** Only your comments can be
+edited or deleted, and they aren't items, nor is anything under them. An
+edit changes only a comment of yours; a stub stays `mine`, and its replies
+are yours; a removed comment was yours. So with the same votes, saves,
+hides, reads and joins on seeded items the file is byte for byte what it
+would be without any edit or delete, and edits and deletes alone create no
+file. The file format and version don't change, and every run starts with
+the seed tree: nothing edited, no stub.
+
+A seeded comment that one of yours pushed to a later index (or that moved
+back up when one of yours was deleted) still saves
 under its own key and loads back onto it: the key is built from content
 (the authors and bodies on the way down), never from the path, and `items`
 pairs each key with the comment's current path when it is built, at save
@@ -1849,19 +2081,24 @@ workit/
                 a submit), search
                 (query parsing, matching, highlight positions), comment focus
                 and collapse, the composer (typing, submitting, inserting your
-                comment and shifting the paths), find in comments (matching,
+                comment and shifting the paths), editing and deleting your
+                comments (the prompt, stubs, closing the gap, the focus
+                rule, following the profile and the find), find in comments (matching,
                 typing, showing a match, `n`/`p` between matches), key handling (the help's keys
                 included), mouse handling (hit-testing the click regions). No
                 rendering
     data.rs     seed groups, posts, comments; `Post::yours`, `Comment::yours`,
-                `YOU`, and the 500-, 300- and 2000-char limits
+                `Comment::editable`, `YOU`, and the 500-, 300- and 2000-char
+                limits
     state.rs    the state file: content keys (never for your posts or
                 comments), format
                 and its three versions, loading, atomic saving, path selection
     ui.rs       all rendering (cards and compact rows, read titles muted, the
                 view switch, the sidebar's Create Post button, the Create a
                 post form, the profile screen and its About box, the
-                composer, the find bar and its highlights,
+                composer (answering or editing), the `edited` marker,
+                `[deleted]` stubs, the `Edit`/`Delete` labels, the delete
+                prompt, the find bar and its highlights,
                 the help overlay and its table, the footer's hint sets),
                 including offset upkeep, post-view and help scroll clamping,
                 revealing the focused comment and recording the click regions
@@ -1869,9 +2106,9 @@ workit/
 
 ## Testing
 
-300 unit tests, run with `cargo test`:
+323 unit tests, run with `cargo test`:
 
-- **`app.rs`** (130), on small custom data sets and the seed:
+- **`app.rs`** (146), on small custom data sets and the seed:
   - Home hides unjoined groups, and Popular hides low scores.
   - The exact order for each sort.
   - Feed cycling wraps in both directions, with Saved and then Hidden between
@@ -2154,7 +2391,62 @@ workit/
       labels, entries on Comments, and stale or out-of-place targets
       (past the end, the other tab's, the feed's, the post view's) doing
       nothing; with the help open, a click only closing it.
-- **`ui.rs`** (131), rendering into a `TestBackend`:
+  - Editing and deleting your comments, on a tree mixing seeded comments
+    and yours (a, one with its reply one-a, b, two, three with three-a and
+    three-b, f):
+    - `e` opening the composer on your comment: `editing`, the draft its
+      body, `restore` the scroll, a reveal asked for, typing and the 500
+      limit counting the prefill, and `r` afterwards answering again.
+    - An edit trimmed into the body, `edited`, the `Comment edited` toast,
+      the focus, score, vote, age, replies, collapse state and count kept,
+      nothing moved; unchanged text (also once trimmed) closing with no
+      toast; blank and no-break-space text keeping the composer open; Esc
+      restoring the scroll and leaving the comment alone.
+    - `e` and `D` on someone else's comment toasting, and doing nothing
+      unfocused, as does `y`.
+    - `D` asking (`deleting` set, nothing changed yet); `n`, `q`, Esc,
+      `Y`, `a`, Enter, `?`, Ctrl-`y`, a wheel notch and a click each only
+      cancelling (focus, scroll, collapse, votes, the help and the tree
+      unchanged), an ignored mouse move not answering, `y` deleting, and
+      Ctrl-C quitting while it asks.
+    - A leaf deleted: the outline without it, `comment_count` - 1, `N more`
+      the same, a collapsed later sibling still collapsed at its shifted
+      path, a later sibling's path down one, the focus on the next sibling
+      and revealed, `n` and a vote reaching the comments meant.
+    - A comment with replies becoming a stub (`deleted`, body empty, still
+      `mine`, its replies kept, the count and `N more` the same, the focus
+      kept); deleting a stub's last reply removing the stub too, the focus
+      on the comment that took its place; a chain of two stubs removed
+      with the leaf under them, the focus on the previous sibling; the
+      previous sibling, the parent and nothing (the post's last comment,
+      after which the comment keys do nothing).
+    - A stub refusing `a`, `z`, `r`, `e`, `D` and `u` with `This comment
+      was deleted` (the posts, mode and profile unchanged), focused by
+      `n`/`p`, collapsed by `Enter` and by clicks on its header, and `s`
+      still saving the post.
+    - From a post view, `u` and `Enter` on a comment opening the same post
+      from f's profile and from u/you's, and a delete there: going back,
+      the profile on the same entry (or the one after the removed one),
+      and the kept post view with the same comment focused and collapsed,
+      or the focus moved by the rule and revealed.
+    - u/you's Comments tab across deletes: the selection and scroll kept on
+      their entries after a delete before them, the new last one selected
+      when the selected one went, the entry that took a stub's index
+      selected, the scroll clamped, karma leaving stubs out, an edit's new
+      text listed, down to an empty tab where `Enter` does nothing; f's and
+      b's lists the same comments at their new paths.
+    - The find: an edited comment matching by its new text, an edit that
+      takes the last match away clearing it; a delete keeping the find
+      with matches left and the focus on a non-match (`0/2`), a stub
+      matching nothing, and a delete leaving no match clearing it.
+    - `Edit` and `Delete` targets focusing your comment and opening the
+      edit composer or asking, without a reveal; someone else's comment,
+      one under a collapsed comment, a stub and the feed doing nothing.
+    - `e`, `D` and `y` doing nothing in the feed and on both profile tabs
+      (and `y` in the post view with nothing asked), typed in search mode,
+      the composer (answering and editing), the find bar and the form,
+      and swallowed by the help.
+- **`ui.rs`** (137), rendering into a `TestBackend`:
   - The helpers `compact`, `age`, `wrap` and `truncate`.
   - The frontpage contents.
   - Sidebars hidden at narrow widths.
@@ -2368,7 +2660,7 @@ workit/
     - Each scrolling key, clamped at both ends; `G` storing `u16::MAX` and
       the renderer clamping it so the last row (`Ctrl-C`) is the box's last;
       `G` then `k` moving at once; the feed never moving. (The help is now
-      98 lines, so the whole-help checks use 200×110 and 80×110.)
+      112 lines, so the whole-help checks use 200×120 and 80×120.)
     - The wheel scrolling 3 lines from inside the box and from anywhere
       else, clamped at both ends, in the feed and the post view, the post's
       own scroll untouched.
@@ -2570,7 +2862,42 @@ workit/
       highlight, every cell below the header (styles included) the same as
       her profile with no search, and the feed back with its highlights
       and the same screen.
-- **`state.rs`** (39), on in-memory strings and on files in a directory
+  - Editing and deleting your comments:
+    - At 80×40 and 110×40: an edited comment's `u/you · just now · edited`
+      header (still focused), its new body and its `▲ 1 ▼   Reply   Share
+      Edit   Delete` row, unedited comments with no marker; the
+      `Delete this comment? (y/n)` footer (white, then orange `(y/n)`);
+      after `y`, the focused `[deleted] · just now` stub, its dim
+      `[deleted]` row, no arrows, score, `Reply`, `Share`, `Edit` or
+      `Delete` under it, its reply drawn one level in, and `··· 5 more
+      comments`; at 24 rows every region inside the frame. Every new state
+      (the edit composer, the prompt, a stub, a collapsed stub) drawn at
+      1×1 up to 80×5 without panicking.
+    - The edit composer at 80×24 and 110×24: ` Editing your comment ` on
+      its top border, docked at row 18, the body and the orange cursor
+      right after it, ` 5/500 ` then ` 7/500 ` right-aligned, the focused
+      header above it, `type edit  enter save  esc cancel`, and Esc
+      bringing back the focused set, which adds neither `e` nor `D`.
+    - `[+] u/you · just now · edited (1 reply)`, and a collapsed stub's
+      `[+] [deleted] · just now (1 reply)`, focused, its reply hidden.
+    - At 110×40, `Edit` and `Delete` regions exactly on the drawn labels (4
+      and 6 cells) of your three comments and of no one else's (ann's row
+      ends at `Share`); the blanks around them doing nothing; `Edit`'s last
+      cell opening the edit composer and `Delete`'s first cell on another
+      comment focusing it and asking, nothing scrolled; after `y` the stub
+      without labels, the regions dropped until the next frame, and none
+      in the feed.
+    - At every width from 8 to 70, scrolling through a thread of yours,
+      every `Edit` and `Delete` region inside the viewport and the text
+      area, its cells spelling the visible part of its label, and every
+      whole label drawn having a region.
+    - The help listing `e` and `D` under Post view and `click Edit` and
+      `click Delete` under Mouse, on screen at 80×24, the box still 67
+      columns; the edit set's keys under Composer, 35 columns, the focused
+      set still 77, the new texts one cell per char; the edit set and the
+      prompt in the footer at 80 columns, and `n` cancelling back to the
+      focused set.
+- **`state.rs`** (40), on in-memory strings and on files in a directory
   under the system temp dir that each test creates and removes itself. No
   test reads or writes a real state file or reads `HOME`, `XDG_STATE_HOME`
   or `WORKIT_STATE`:
@@ -2644,6 +2971,13 @@ workit/
     the file written back the same.
   - Writing comments and nothing else (the post marked unread again with
     `m`) creating no file.
+  - A run that edits a comment of yours, leaves a stub with an edited
+    reply in front of marco, deletes a leaf and a stub's last reply
+    (taking the stub along), then votes on lin and sam at their shifted
+    paths, saving a file byte for byte the one the same votes save without
+    them; the next run starting with the seed tree (nothing edited,
+    deleted or yours) and writing it back the same; edits and deletes
+    alone creating no file.
   - Loading into an app that has your comments: records naming their keys
     matching nothing, your comments unchanged, a seeded record landing on
     the seeded comment at its shifted path.

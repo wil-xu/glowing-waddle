@@ -308,6 +308,14 @@ const POST_HINTS: &[Hint] = &[
 // `j/k`: the set above shows it first, and every expanded comment draws a
 // `Reply` label right under its body that does the same on a click. That
 // makes 77.
+//
+// It leaves out `e edit` and `D delete` too, and no set shows them: with
+// both (18 more) it would be 95. A set of its own for your comments would
+// only fit by giving up `/ find` and shortening `vote comment` (78), and the
+// footer would change under you as `n`/`p` moved between your comments and
+// others', which have no edit or delete. Each of your comments draws `Edit`
+// and `Delete` labels on its action row instead, which do the same on a
+// click, as `Reply` does for `r`, and `?` lists both keys.
 const FOCUSED_HINTS: &[Hint] = &[
     ("n/p", "comments"),
     ("/", "find"),
@@ -335,6 +343,9 @@ const HELP_HINTS: &[Hint] = &[("j/k", "scroll"), ("g/G", "top/bottom"), ("?/esc"
 // The composer types every plain key, `?` included, so it has no `? help`.
 const REPLY_HINTS: &[Hint] = &[("type", "reply"), ("enter", "post"), ("esc", "cancel")];
 const COMMENT_HINTS: &[Hint] = &[("type", "comment"), ("enter", "post"), ("esc", "cancel")];
+// The composer editing one of your comments: what typing does, and that
+// Enter saves rather than posts. 35 columns, no `? help` for the same reason.
+const EDIT_HINTS: &[Hint] = &[("type", "edit"), ("enter", "save"), ("esc", "cancel")];
 // The Create a post form types every plain key, `?` included, so like the
 // composer's set it has no `? help`. Its keys can't be guessed, and the form
 // has room for all of them: 51 columns. `↓/↑` are the keys themselves, one
@@ -385,6 +396,7 @@ fn hints(app: &App) -> &'static [Hint] {
         Mode::Post { .. } if app.find.is_some() => ACTIVE_FIND_HINTS,
         Mode::Post { .. } if app.thread.focus.is_some() => FOCUSED_HINTS,
         Mode::Post { .. } => POST_HINTS,
+        Mode::Compose { .. } if app.editing => EDIT_HINTS,
         Mode::Compose { .. } if app.thread.focus.is_some() => REPLY_HINTS,
         Mode::Compose { .. } => COMMENT_HINTS,
         Mode::Find { .. } => FIND_BAR_HINTS,
@@ -401,8 +413,25 @@ fn hints(app: &App) -> &'static [Hint] {
 /// out for that: when `/ find` came, the post view set gave up `c share`
 /// (only a toast, and left out of the feed sets too) and the focused set
 /// `r reply` (shown by the unfocused set first, and by the `Reply` label
-/// under every expanded comment). `?` lists every key.
+/// under every expanded comment), and `e`/`D` are in no set (the `Edit` and
+/// `Delete` labels under each of your comments name them). `?` lists every
+/// key. While `D` asks, the row shows `Delete this comment? (y/n)` instead.
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
+    // `D` asks before it deletes, in place of the hints. Any key answers,
+    // so no toast can be showing.
+    if app.deleting.is_some() {
+        frame.render_widget(
+            Line::from(vec![
+                Span::styled(
+                    " Delete this comment? ",
+                    Style::new().fg(Color::White).bold(),
+                ),
+                Span::styled("(y/n)", Style::new().fg(ORANGE).bold()),
+            ]),
+            area,
+        );
+        return;
+    }
     let toast = match (app.status, app.match_toast) {
         (Some(status), _) => Some(status.to_owned()),
         (None, Some((k, n))) => Some(format!("Match {k} of {n}")),
@@ -492,6 +521,8 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
             (&["n/p"], "focus the next / previous comment or match"),
             (&["a/z"], "vote on the focused comment, or the post"),
             (&["r"], "reply to the focused comment, or the post"),
+            (&["e"], "edit your focused comment"),
+            (&["D"], "delete your focused comment, y to confirm"),
             (&["enter"], "collapse / expand the focused comment"),
             (&["s"], "save / unsave the post"),
             (&["m"], "mark the post read / unread"),
@@ -590,6 +621,8 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
             (&["click search"], "search, like /"),
             (&["click comment"], "focus it, again to collapse / expand"),
             (&["click Reply"], "reply to that comment, like r"),
+            (&["click Edit"], "edit your comment, like e"),
+            (&["click Delete"], "delete your comment, like D"),
             (
                 &["click Create"],
                 "the sidebar's button: write a post, like C",
@@ -1765,11 +1798,25 @@ fn render_compact_row(
     }
 }
 
+/// Where a comment's action row draws its labels: the index in `out` of
+/// the row, and each label's columns from the start of the row. `edit` and
+/// `delete` only on your own comments.
+struct Actions {
+    row: usize,
+    reply: Range<u16>,
+    edit: Option<Range<u16>>,
+    delete: Option<Range<u16>>,
+}
+
+/// What a `[deleted]` stub shows in place of its author and of its body.
+const DELETED_TEXT: &str = "[deleted]";
+
 /// One comment, without its replies. A collapsed one is only its header,
-/// marked `[+]` and counting the replies it hides, and its guide row.
+/// marked `[+]` and counting the replies it hides, and its guide row. An
+/// edited one's header ends in ` · edited`. A `[deleted]` stub says so in
+/// place of its author and as its one dim body row, and has no action row.
 /// Occurrences of `find` in the body are highlighted. Returns where the
-/// `Reply` label is drawn, if it is: the index in `out` of the action row,
-/// and the label's columns from the start of the row.
+/// action row's labels are drawn, if it is drawn.
 fn comment_lines(
     comment: &Comment,
     depth: usize,
@@ -1778,7 +1825,7 @@ fn comment_lines(
     find: &Query,
     width: usize,
     out: &mut Vec<Line<'static>>,
-) -> Option<(usize, Range<u16>)> {
+) -> Option<Actions> {
     let guide = Style::new().fg(BORDER);
     let prefix = "│ ".repeat(depth);
     let text_width = width.saturating_sub(prefix.chars().count());
@@ -1787,13 +1834,21 @@ fn comment_lines(
     if collapsed {
         header.push(Span::styled("[+] ", Style::new().fg(DIM)));
     }
+    let who = if comment.deleted {
+        DELETED_TEXT.to_owned()
+    } else {
+        format!("u/{}", comment.author)
+    };
     header.extend([
-        Span::styled(format!("u/{}", comment.author), Style::new().bold()),
+        Span::styled(who, Style::new().bold()),
         Span::styled(
             format!(" · {}", age(comment.hours_ago)),
             Style::new().fg(DIM),
         ),
     ]);
+    if comment.edited && !comment.deleted {
+        header.push(Span::styled(" · edited", Style::new().fg(DIM)));
+    }
     let replies = comment.total() - 1;
     if collapsed && replies > 0 {
         let noun = if replies == 1 { "reply" } else { "replies" };
@@ -1809,8 +1864,13 @@ fn comment_lines(
     }
     out.push(Line::from(header));
 
-    let mut reply = None;
-    if !collapsed {
+    let mut actions = None;
+    if !collapsed && comment.deleted {
+        out.push(Line::from(vec![
+            Span::styled(prefix.clone(), guide),
+            Span::styled(DELETED_TEXT, Style::new().fg(DIM)),
+        ]));
+    } else if !collapsed {
         out.extend(
             highlight_rows(
                 &comment.body,
@@ -1832,7 +1892,7 @@ fn comment_lines(
             vote => vote_color(vote),
         };
         let label = Style::new().fg(DIM).bold();
-        let action = Line::from(vec![
+        let mut action = Line::from(vec![
             Span::styled(prefix.clone(), guide),
             arrow(comment.vote == Vote::Up, "▲", ORANGE),
             Span::styled(
@@ -1844,19 +1904,37 @@ fn comment_lines(
             Span::styled("Reply", label),
             Span::styled("   Share", label),
         ]);
-        // Every glyph on the row is one cell wide.
-        let cells = |spans: &[Span]| -> u16 {
-            spans
-                .iter()
-                .map(|span| span.content.chars().count() as u16)
-                .sum()
+        let mine = comment.editable();
+        if mine {
+            action.spans.extend([
+                Span::styled("   ", label),
+                Span::styled("Edit", label),
+                Span::styled("   ", label),
+                Span::styled("Delete", label),
+            ]);
+        }
+        // Every glyph on the row is one cell wide. The columns of the
+        // label in span `n`.
+        let columns = |n: usize| -> Range<u16> {
+            let cells = |spans: &[Span]| -> u16 {
+                spans
+                    .iter()
+                    .map(|span| span.content.chars().count() as u16)
+                    .sum()
+            };
+            let start = cells(&action.spans[..n]);
+            start..start + cells(&action.spans[n..=n])
         };
-        let start = cells(&action.spans[..5]);
-        reply = Some((out.len(), start..start + cells(&action.spans[5..6])));
+        actions = Some(Actions {
+            row: out.len(),
+            reply: columns(5),
+            edit: mine.then(|| columns(8)),
+            delete: mine.then(|| columns(10)),
+        });
         out.push(action);
     }
     out.push(Line::styled(format!("{prefix}│"), guide));
-    reply
+    actions
 }
 
 /// The post view, as a scrolled viewport. In `Mode::Compose` the composer
@@ -1943,14 +2021,16 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
 
     let mut focus_row = None;
     let mut headers: Vec<(u16, CommentPath)> = Vec::new();
-    let mut replies: Vec<(u16, Range<u16>, CommentPath)> = Vec::new();
+    // The action labels drawn: `Reply`, and on your comments `Edit` and
+    // `Delete`, each with its row and columns.
+    let mut labels: Vec<(u16, Range<u16>, Target)> = Vec::new();
     for shown in app.thread.visible(&post.comments) {
         let focused = app.thread.focus.as_ref() == Some(&shown.path);
         if focused {
             focus_row = Some(lines.len() as u16);
         }
         headers.push((lines.len() as u16, shown.path.clone()));
-        if let Some((row, columns)) = comment_lines(
+        if let Some(actions) = comment_lines(
             shown.comment,
             shown.depth(),
             shown.collapsed,
@@ -1959,7 +2039,14 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
             width,
             &mut lines,
         ) {
-            replies.push((row as u16, columns, shown.path.clone()));
+            let row = actions.row as u16;
+            labels.push((row, actions.reply, Target::Reply(shown.path.clone())));
+            if let Some(edit) = actions.edit {
+                labels.push((row, edit, Target::Edit(shown.path.clone())));
+            }
+            if let Some(delete) = actions.delete {
+                labels.push((row, delete, Target::Delete(shown.path.clone())));
+            }
         }
     }
     // Counts the whole tree, so collapsing doesn't change it. A comment you
@@ -2005,15 +2092,15 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
             hits.regions.push((rect, Target::Comment(path)));
         }
     }
-    // Only the cells of `Reply` that the clipped row actually shows.
-    for (row, columns, path) in replies {
+    // Only the cells of each label that the clipped row actually shows.
+    for (row, columns, target) in labels {
         let x = text.x.saturating_add(columns.start);
         let right = text.x.saturating_add(columns.end).min(text.right());
         if let Some(y) = on_screen(row)
             && x < right
         {
             let rect = Rect::new(x, y, right - x, 1);
-            hits.regions.push((rect, Target::Reply(path)));
+            hits.regions.push((rect, target));
         }
     }
 
@@ -2062,6 +2149,7 @@ fn render_composer(frame: &mut Frame, app: &App, area: Rect) {
         .and_then(|(post, path)| app::comment(&post.comments, path))
         .map(|comment| comment.author);
     let title = match author {
+        _ if app.editing => " Editing your comment ".to_owned(),
         Some(author) => format!(" Replying to u/{author} "),
         None => " Commenting on the post ".to_owned(),
     };
@@ -5023,7 +5111,7 @@ mod tests {
         // Tall enough for all of it: no scrolling and no position.
         let mut app = App::new();
         press(&mut app, KeyCode::Char('?'));
-        let buf = buffer(&mut app, 200, 116);
+        let buf = buffer(&mut app, 200, 120);
         assert_eq!(app.hits.as_ref().unwrap().max_scroll, 0);
         let area = help_box(&app).unwrap();
         assert_eq!(area.height, help_text(&app, usize::MAX).len() as u16 + 2);
@@ -5294,7 +5382,7 @@ mod tests {
         assert!(big < small, "{big} < {small}");
         let inner = usize::from(help_box(&app).unwrap().width - 4);
         assert_eq!(usize::from(big), help_text(&app, inner).len() - 44);
-        buffer(&mut app, 80, 116);
+        buffer(&mut app, 80, 120);
         assert_eq!(help_scroll(&app), 0);
         buffer(&mut app, 30, 8);
         assert_eq!(
@@ -7736,6 +7824,8 @@ mod tests {
             replies: Vec::new(),
             vote: Vote::Down,
             mine: false,
+            edited: false,
+            deleted: false,
         });
         press(&mut app, KeyCode::Char('t'));
         let buf = buffer(&mut app, 80, 24);
@@ -8269,5 +8359,391 @@ mod tests {
         let back = buffer(&mut searched, 110, 24);
         assert!(highlighted_cells(&back, 3) > 0);
         assert_eq!(back, feed, "the same feed screen");
+    }
+
+    // ---- Editing and deleting your comments ----
+
+    /// ann's comment, then yours ("my first take", with your reply "my
+    /// follow-up"), your "short", and fay's. Nothing in a body says Edit or
+    /// Delete.
+    fn mine_post() -> App {
+        let mut app = one_post("Mine title", "Mine body.");
+        let mine = |body: &str| Comment::yours(body.to_owned());
+        app.posts[0].comments = vec![
+            data::c("ann", 5, 1, "ann says hi"),
+            mine("my first take").with(vec![mine("my follow-up")]),
+            mine("short"),
+            data::c("fay", 5, 1, "fay says hi"),
+        ];
+        app.posts[0].comment_count = 10;
+        app
+    }
+
+    /// Opens the post (from the feed) and focuses the `n`th comment.
+    fn focus_comment(app: &mut App, n: usize) {
+        if app.mode == Mode::Feed {
+            press(app, KeyCode::Enter);
+        }
+        if app.thread.focus.is_some() {
+            press(app, KeyCode::Esc);
+        }
+        for _ in 0..n {
+            press(app, KeyCode::Char('n'));
+        }
+    }
+
+    fn label_regions(app: &App, edit: bool) -> Vec<(Rect, CommentPath)> {
+        app.hits
+            .as_ref()
+            .expect("drawn")
+            .regions
+            .iter()
+            .filter_map(|(rect, target)| match target {
+                Target::Edit(path) if edit => Some((*rect, path.clone())),
+                Target::Delete(path) if !edit => Some((*rect, path.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_edited_comment_a_stub_and_the_prompt_render_at_80_and_110() {
+        for width in [80, 110] {
+            let mut app = mine_post();
+            // Edit "short".
+            focus_comment(&mut app, 4);
+            press(&mut app, KeyCode::Char('e'));
+            type_str(&mut app, ", edited");
+            press(&mut app, KeyCode::Enter);
+            let buf = buffer(&mut app, width, 40);
+            assert_eq!(footer_of(&buf), " ✔ Comment edited", "{width}");
+            let (x, y) = find(&buf, "u/you · just now · edited");
+            assert!(is_focus_style(&buf, x, y), "{width}: still focused");
+            assert_eq!(cut(&buf, x, 13, y + 1), "short, edited", "{width}");
+            let action = &rows(&buf)[usize::from(y + 2)];
+            assert!(
+                action.contains("▲ 1 ▼   Reply   Share   Edit   Delete"),
+                "{width}: {action}"
+            );
+            assert_eq!(
+                find_all(&buf, "edited").len(),
+                3,
+                "{width}: the header's marker, the body, the toast"
+            );
+            // Unedited comments carry no marker.
+            assert!(rows(&buf).iter().any(|r| r.contains("│ u/you · just now ")));
+
+            // Delete "my first take", which has a reply: a stub.
+            press(&mut app, KeyCode::Char('p'));
+            press(&mut app, KeyCode::Char('p'));
+            press(&mut app, KeyCode::Char('D'));
+            let buf = buffer(&mut app, width, 24);
+            assert_eq!(footer_of(&buf), " Delete this comment? (y/n)", "{width}");
+            let (fx, fy) = find(&buf, "Delete this");
+            assert_eq!(buf[(fx, fy)].fg, Color::White);
+            assert_eq!(buf[(fx + 22, fy)].fg, ORANGE, "(y/n)");
+            press(&mut app, KeyCode::Char('y'));
+            let buf = buffer(&mut app, width, 40);
+            assert_eq!(footer_of(&buf), " ✔ Comment deleted", "{width}");
+            let (x, y) = find(&buf, "[deleted] · just now");
+            assert!(
+                is_focus_style(&buf, x, y),
+                "{width}: the stub keeps the focus"
+            );
+            let all = rows(&buf);
+            assert_eq!(cut(&buf, x, 10, y + 1), "[deleted] ", "{width}: its body");
+            assert_eq!(buf[(x, y + 1)].fg, DIM, "{width}: dim");
+            for row in &all[usize::from(y + 1)..usize::from(y + 3)] {
+                for word in ["▲", "▼", "Reply", "Share", "Edit", "Delete"] {
+                    assert!(!row.contains(word), "{width}: no action row: {row}");
+                }
+            }
+            assert!(
+                all[usize::from(y + 3)].contains("│ u/you · just now"),
+                "its reply"
+            );
+            assert!(all[usize::from(y + 4)].contains("│ my follow-up"));
+            assert_eq!(find_all(&buf, "Reply").len(), 4, "{width}: not on the stub");
+            assert!(!rows(&buf).join("\n").contains("my first take"));
+            assert!(rows(&buf).join("\n").contains("··· 5 more comments"));
+
+            // At 24 rows the frame fits and the regions are inside it.
+            buffer(&mut app, width, 24);
+            for (rect, _) in &app.hits.as_ref().unwrap().regions {
+                assert!(rect.right() <= width && rect.bottom() <= 24);
+            }
+        }
+        // Tiny terminals don't panic, in any of the new states.
+        for (w, h) in [(1, 1), (2, 2), (10, 4), (20, 6), (30, 8), (80, 5)] {
+            let mut app = mine_post();
+            focus_comment(&mut app, 4);
+            press(&mut app, KeyCode::Char('e'));
+            buffer(&mut app, w, h);
+            press(&mut app, KeyCode::Enter);
+            press(&mut app, KeyCode::Char('D'));
+            buffer(&mut app, w, h);
+            press(&mut app, KeyCode::Char('y'));
+            focus_comment(&mut app, 2);
+            press(&mut app, KeyCode::Char('D'));
+            press(&mut app, KeyCode::Char('y'));
+            buffer(&mut app, w, h);
+            press(&mut app, KeyCode::Enter);
+            buffer(&mut app, w, h);
+        }
+    }
+
+    #[test]
+    fn the_edit_composer_is_titled_prefilled_and_counts_the_text() {
+        for width in [80, 110] {
+            let mut app = mine_post();
+            focus_comment(&mut app, 4);
+            press(&mut app, KeyCode::Char('e'));
+            let buf = buffer(&mut app, width, 24);
+            let (x, w) = main_column(width);
+            let all = rows(&buf);
+            let top = all
+                .iter()
+                .position(|r| r.contains("╭ Editing your comment ─"))
+                .expect("titled");
+            assert_eq!(top, 18, "{width}: docked at the bottom, 5 rows high");
+            assert_eq!(cut(&buf, x + 2, 6, 19), "short▏", "{width}: cursor after");
+            assert_eq!(buf[(x + 7, 19)].fg, ORANGE);
+            assert!(
+                cut(&buf, x, w, 22).ends_with(" 5/500 ╯"),
+                "{width}: {}",
+                cut(&buf, x, w, 22)
+            );
+            assert_eq!(footer_of(&buf), " type edit  enter save  esc cancel");
+            // The focused header stays above the composer.
+            let (_, header) = find(&buf, "u/you · just now");
+            assert!(header < 18);
+            type_str(&mut app, "er");
+            let buf = buffer(&mut app, width, 24);
+            assert!(cut(&buf, x, w, 22).ends_with(" 7/500 ╯"));
+            // Esc brings back the focused set.
+            press(&mut app, KeyCode::Esc);
+            let buf = buffer(&mut app, width, 24);
+            assert_eq!(
+                footer_of(&buf),
+                " n/p comments  / find  a/z vote comment  enter collapse  ? help  esc unfocus",
+                "{width}: no set adds e or D"
+            );
+        }
+    }
+
+    #[test]
+    fn collapsed_headers_keep_the_edited_marker_and_count_a_stubs_replies() {
+        let mut app = mine_post();
+        focus_comment(&mut app, 2);
+        press(&mut app, KeyCode::Char('e'));
+        type_str(&mut app, "!");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        let buf = buffer(&mut app, 110, 30);
+        find(&buf, "[+] u/you · just now · edited (1 reply)");
+        // Expanded, deleted (a stub), collapsed again.
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('D'));
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Enter);
+        let buf = buffer(&mut app, 110, 30);
+        let (x, y) = find(&buf, "[+] [deleted] · just now (1 reply)");
+        assert!(is_focus_style(&buf, x + 4, y));
+        assert!(!rows(&buf).join("\n").contains("my follow-up"));
+    }
+
+    #[test]
+    fn your_action_rows_add_edit_and_delete_that_click_like_e_and_d() {
+        let mut app = mine_post();
+        press(&mut app, KeyCode::Enter);
+        let buf = buffer(&mut app, 110, 40);
+        let ann = find(&buf, "u/ann");
+        let ann_row = &rows(&buf)[usize::from(ann.1 + 2)];
+        let ann_row = ann_row.split('│').nth(3).unwrap().trim_end();
+        assert_eq!(
+            ann_row, " ▲ 5 ▼   Reply   Share",
+            "not yours: no Edit or Delete"
+        );
+        let edits = label_regions(&app, true);
+        let deletes = label_regions(&app, false);
+        let paths = vec![vec![1], vec![1, 0], vec![2]];
+        assert_eq!(
+            edits.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>(),
+            paths
+        );
+        assert_eq!(
+            deletes.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>(),
+            paths
+        );
+        let starts = |regions: &[(Rect, CommentPath)]| -> Vec<(u16, u16)> {
+            regions.iter().map(|(r, _)| (r.x, r.y)).collect()
+        };
+        assert_eq!(starts(&edits), find_all(&buf, "Edit"));
+        assert_eq!(starts(&deletes), find_all(&buf, "Delete"));
+        for (rect, _) in &edits {
+            assert_eq!((rect.width, rect.height), (4, 1));
+            assert_eq!(cut(&buf, rect.x, 4, rect.y), "Edit");
+        }
+        for (rect, _) in &deletes {
+            assert_eq!((rect.width, rect.height), (6, 1));
+            assert_eq!(cut(&buf, rect.x, 6, rect.y), "Delete");
+        }
+        // The blanks around the labels do nothing.
+        let short = edits[2].0;
+        let delete = deletes[2].0;
+        for x in [short.x - 1, short.right(), delete.x - 1, delete.right()] {
+            click(&mut app, (x, short.y));
+            buffer(&mut app, 110, 40);
+            assert_eq!(
+                (app.mode, &app.thread.focus),
+                (Mode::Post { scroll: 0 }, &None)
+            );
+        }
+        // Edit's last cell focuses "short" and opens the edit composer.
+        click(&mut app, (short.right() - 1, short.y));
+        assert!(app.editing);
+        assert_eq!(app.thread.focus, Some(vec![2]));
+        let buf = buffer(&mut app, 110, 40);
+        assert!(rows(&buf).join("\n").contains("╭ Editing your comment ─"));
+        assert_eq!(app.draft, "short");
+        press(&mut app, KeyCode::Esc);
+        // Delete's first cell on another comment focuses it and asks.
+        let buf = buffer(&mut app, 110, 40);
+        let take = label_regions(&app, false)[0].0;
+        click(&mut app, (take.x, take.y));
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        let buf2 = buffer(&mut app, 110, 40);
+        assert_eq!(footer_of(&buf2), " Delete this comment? (y/n)");
+        assert_eq!(rows(&buf2)[..39], rows(&buf)[..39], "a click never scrolls");
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.posts[0].comments[1].deleted);
+        // The stub has no labels; the regions were dropped until the next
+        // frame.
+        assert!(label_regions(&app, true).is_empty());
+        buffer(&mut app, 110, 40);
+        assert_eq!(label_regions(&app, true).len(), 2);
+        assert!(
+            label_regions(&app, false)
+                .iter()
+                .all(|(_, p)| *p != vec![1])
+        );
+        // None in the feed.
+        press(&mut app, KeyCode::Char('q'));
+        buffer(&mut app, 110, 40);
+        assert!(label_regions(&app, true).is_empty() && label_regions(&app, false).is_empty());
+    }
+
+    #[test]
+    fn edit_and_delete_regions_are_only_the_drawn_cells_inside_the_viewport() {
+        for width in 8..=70 {
+            let (x, w) = main_column(width);
+            let height = 16;
+            let text = (x + 2)..(x + w).saturating_sub(2);
+            let mut app = one_post("Your thread", "A body to scroll past.");
+            let mine = |body: &str| Comment::yours(body.to_owned());
+            app.posts[0].comments = vec![
+                mine("Top level, with a body that wraps at small widths.")
+                    .with(vec![mine("Second level.").with(vec![mine("Third level.")])]),
+                data::c("gus", 5, 1, "Not yours."),
+                mine("Last one."),
+            ];
+            press(&mut app, KeyCode::Enter);
+            let mut seen = 0;
+            for _ in 0..40 {
+                let buf = buffer(&mut app, width, height);
+                for (edit, word) in [(true, "Edit"), (false, "Delete")] {
+                    for (rect, _) in label_regions(&app, edit) {
+                        let why = format!("{width}: {word} {rect:?}");
+                        assert!(rect.y >= 4 && rect.y < height - 2, "{why}: in the viewport");
+                        assert!(text.contains(&rect.x) && rect.right() <= text.end, "{why}");
+                        assert!(rect.width >= 1 && rect.height == 1, "{why}");
+                        let cells = cut(&buf, rect.x, rect.width, rect.y);
+                        assert_eq!(cells, word[..usize::from(rect.width)], "{why}");
+                        seen += 1;
+                    }
+                    let starts: Vec<_> = label_regions(&app, edit)
+                        .iter()
+                        .map(|(r, _)| (r.x, r.y))
+                        .collect();
+                    for at in find_all(&buf, word) {
+                        assert!(
+                            starts.contains(&at),
+                            "{width}: {word} at {at:?} has no region"
+                        );
+                    }
+                }
+                press(&mut app, KeyCode::Char('j'));
+            }
+            // `▲ 1 ▼   Reply   Share   E` needs 25 columns of text.
+            assert!(seen > 0 || w < 30, "{width}: some label was clickable");
+        }
+    }
+
+    #[test]
+    fn the_new_rows_are_in_the_help_and_every_set_still_fits() {
+        let listed = |section: Section, key: &str| {
+            HELP.iter()
+                .filter(|(s, ..)| *s == section)
+                .flat_map(|(_, _, rows)| rows.iter())
+                .any(|(keys, _)| keys.contains(&key))
+        };
+        assert!(listed(Section::Post, "e") && listed(Section::Post, "D"));
+        assert!(listed(Section::Mouse, "click Edit") && listed(Section::Mouse, "click Delete"));
+        for (key, _) in EDIT_HINTS {
+            assert!(listed(Section::Compose, key), "{key}");
+        }
+        let width = |set: &[Hint]| -> usize {
+            set.iter()
+                .map(|(key, what)| key.chars().count() + what.chars().count() + 3)
+                .sum()
+        };
+        assert_eq!(width(EDIT_HINTS), 35);
+        assert_eq!(width(FOCUSED_HINTS), 77, "unchanged");
+        assert!(" Delete this comment? (y/n)".chars().count() < 80);
+        for text in [
+            " Editing your comment ",
+            "[deleted]",
+            " · edited",
+            "Edit",
+            "Delete",
+        ] {
+            assert_eq!(Line::raw(text).width(), text.chars().count(), "{text:?}");
+        }
+        for (key, what) in EDIT_HINTS {
+            assert_eq!(
+                Line::raw(*key).width() + Line::raw(*what).width(),
+                key.len() + what.len()
+            );
+        }
+        assert_eq!(help_width() + 4, 67, "the box is still 67 columns");
+        // On screen at 80×24, from the post view, scrolling through it.
+        let mut app = mine_post();
+        focus_comment(&mut app, 4);
+        press(&mut app, KeyCode::Char('?'));
+        let mut seen = String::new();
+        for _ in 0..12 {
+            seen.push_str(&rows(&buffer(&mut app, 80, 24)).join("\n"));
+            press(&mut app, KeyCode::PageDown);
+        }
+        for line in [
+            "e              edit your focused comment",
+            "D              delete your focused comment, y to confirm",
+            "click Edit     edit your comment, like e",
+            "click Delete   delete your comment, like D",
+        ] {
+            assert!(seen.contains(line), "{line:?}");
+        }
+        // The edit composer's set and the prompt fit 80 columns.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('e'));
+        let buf = buffer(&mut app, 80, 24);
+        assert_eq!(footer_of(&buf), " type edit  enter save  esc cancel");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('D'));
+        let buf = buffer(&mut app, 80, 24);
+        assert_eq!(footer_of(&buf), " Delete this comment? (y/n)");
+        press(&mut app, KeyCode::Char('n'));
+        let buf = buffer(&mut app, 80, 24);
+        assert!(footer_of(&buf).starts_with(" n/p comments"), "cancelled");
     }
 }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -24,6 +25,8 @@ const POPULAR_MIN_SCORE: i32 = 500;
 const RISING_MAX_HOURS: u32 = 24;
 /// The most chars the find bar takes.
 pub(crate) const MAX_FIND_CHARS: usize = 100;
+/// The toast for a key that a `[deleted]` stub refuses.
+const DELETED: &str = "This comment was deleted";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sort {
@@ -203,10 +206,12 @@ pub(crate) struct Help {
 }
 
 /// A comment's position in a post's tree: its index among the top-level
-/// comments, then among that comment's replies, and so on. The only change
-/// to a tree while running is a comment you write, inserted first among its
-/// siblings; `Thread::make_room` then shifts every path that pointed past
-/// it, so a path held in `Thread` keeps naming the same comment.
+/// comments, then among that comment's replies, and so on. The only changes
+/// to a tree's shape while running are a comment you write, inserted first
+/// among its siblings, and one of yours deleted with no replies, removed
+/// (with any `[deleted]` stub above it left with none). `Thread::make_room`
+/// and `Thread::close_gap` then shift every path that pointed past it, so a
+/// path held in `Thread` keeps naming the same comment.
 pub(crate) type CommentPath = Vec<usize>;
 
 /// The open post's comment state. Reset whenever a post is opened.
@@ -250,7 +255,8 @@ pub(crate) fn find_matches(comments: &[Comment], find: &Query) -> Vec<CommentPat
     fn walk(comments: &[Comment], find: &Query, parent: &[usize], out: &mut Vec<CommentPath>) {
         for (i, comment) in comments.iter().enumerate() {
             let path = [parent, &[i]].concat();
-            if find.found_in(&comment.body) {
+            // A `[deleted]` stub has no text left to match.
+            if !comment.deleted && find.found_in(&comment.body) {
                 out.push(path.clone());
             }
             walk(&comment.replies, find, &path, out);
@@ -366,6 +372,27 @@ impl Thread {
             shift(focus, at);
         }
     }
+
+    /// The reverse of `make_room`, after the comment at `at` and everything
+    /// under it were removed: every later sibling, and every descendant of
+    /// one, moves one index down, and the removed comments' own entries
+    /// leave `collapsed`. A focus on a removed comment moves to `next` (see
+    /// `successor`) and asks for a reveal, like `n`/`p`; any other focus
+    /// just follows its comment.
+    fn close_gap(&mut self, at: &[usize], next: Option<CommentPath>) {
+        self.collapsed = self
+            .collapsed
+            .drain()
+            .filter_map(|path| unshift(&path, at))
+            .collect();
+        if let Some(focus) = self.focus.take() {
+            self.focus = unshift(&focus, at);
+            if self.focus.is_none() {
+                self.focus = next;
+                self.reveal = self.focus.is_some();
+            }
+        }
+    }
 }
 
 /// Shifts `path` for a comment inserted at `at`: when it names a sibling
@@ -380,6 +407,62 @@ fn shift(path: &mut CommentPath, at: &[usize]) {
         path[depth] += 1;
     }
 }
+
+/// Where `path` goes once the comment at `at` and everything under it are
+/// removed: `None` for those, one index down for a later sibling of `at` or
+/// a descendant of one, and the same path for every other. The reverse of
+/// `shift`.
+fn unshift(path: &[usize], at: &[usize]) -> Option<CommentPath> {
+    let Some((&index, parent)) = at.split_last() else {
+        return Some(path.to_vec());
+    };
+    if path.starts_with(at) {
+        return None;
+    }
+    let mut path = path.to_vec();
+    let depth = parent.len();
+    if path.len() > depth && path[..depth] == *parent && path[depth] > index {
+        path[depth] -= 1;
+    }
+    Some(path)
+}
+
+/// Where the focus goes when the comment that was at `at` is removed from
+/// `comments` (already done): the comment that took its place among its
+/// siblings, else its previous sibling, else its parent, else nothing (it
+/// was the post's last comment).
+fn successor(comments: &[Comment], at: &[usize]) -> Option<CommentPath> {
+    let (&index, parent) = at.split_last()?;
+    let siblings = if parent.is_empty() {
+        comments.len()
+    } else {
+        comment(comments, parent)?.replies.len()
+    };
+    if index < siblings {
+        Some(at.to_vec())
+    } else if index > 0 {
+        Some([parent, &[index - 1]].concat())
+    } else if !parent.is_empty() {
+        Some(parent.to_vec())
+    } else {
+        None
+    }
+}
+
+/// Removes the comment at `path` from `comments`, with everything under it.
+fn remove(comments: &mut Vec<Comment>, path: &[usize]) -> Option<Comment> {
+    let (&index, parent) = path.split_last()?;
+    let list = if parent.is_empty() {
+        comments
+    } else {
+        &mut comment_mut(comments, parent)?.replies
+    };
+    (index < list.len()).then(|| list.remove(index))
+}
+
+/// The selected and first drawn entries of a profile's Comments tab, by
+/// post and path, so they can be found again after a path moves.
+type KeptEntries = (Option<(usize, CommentPath)>, Option<(usize, CommentPath)>);
 
 /// Something on screen that a left click acts on. What it does depends on
 /// the mode (see `App::on_mouse`).
@@ -416,6 +499,12 @@ pub(crate) enum Target {
     Tab(ProfileTab),
     /// A comment entry on a profile's Comments tab, by index into that list.
     Entry(usize),
+    /// The `Edit` label on the action row of one of your comments in the
+    /// post view.
+    Edit(CommentPath),
+    /// The `Delete` label on the action row of one of your comments in the
+    /// post view.
+    Delete(CommentPath),
 }
 
 /// What the most recent frame drew where, written by the renderer on every
@@ -502,9 +591,17 @@ pub(crate) struct App {
     pub help: Option<Help>,
     /// Clickable regions of the most recent frame; `None` until the first.
     pub hits: Option<Hits>,
-    /// The composer's text, raw as typed. Only used in `Mode::Compose`, and
-    /// emptied whenever the composer opens.
+    /// The composer's text, raw as typed. Only used in `Mode::Compose`.
+    /// Emptied when the composer opens for a comment or a reply, and set to
+    /// the comment's body when it opens to edit one.
     pub draft: String,
+    /// Whether the composer is editing the focused comment (`e`) rather than
+    /// answering it. Only meaningful in `Mode::Compose`.
+    pub editing: bool,
+    /// The comment `D` asked about, while the footer asks `Delete this
+    /// comment? (y/n)`: always the focused one. The next key press, click
+    /// or wheel event answers, and only `y` deletes.
+    pub deleting: Option<CommentPath>,
     /// Find in comments, while the bar is open (`Mode::Find`) or a find is
     /// active. Cleared when a post is opened and when you go back to the feed.
     pub find: Option<Find>,
@@ -738,6 +835,8 @@ impl App {
             help: None,
             hits: None,
             draft: String::new(),
+            editing: false,
+            deleting: None,
             find: None,
             form: PostForm::default(),
             status: None,
@@ -795,7 +894,7 @@ impl App {
     }
 
     /// Every comment by `author`, on every post (hidden ones and under a
-    /// collapsed comment included), newest first. Ties stay in seed order:
+    /// collapsed comment included, `[deleted]` stubs not), newest first. Ties stay in seed order:
     /// by post, then in pre-order within the post. A profile's Comments tab.
     pub(crate) fn profile_comments(&self, author: &str) -> Vec<(usize, CommentPath)> {
         fn walk(
@@ -806,7 +905,8 @@ impl App {
         ) {
             for (i, comment) in comments.iter().enumerate() {
                 let path = [parent, &[i]].concat();
-                if comment.author == author {
+                // A `[deleted]` stub is no one's.
+                if comment.author == author && !comment.deleted {
                     out.push((path.clone(), comment.hours_ago));
                 }
                 walk(&comment.replies, author, &path, out);
@@ -1195,6 +1295,14 @@ impl App {
         }
         self.status = None;
         self.match_toast = None;
+        // `Delete this comment? (y/n)`: only `y` deletes, and every other
+        // key just cancels.
+        if let Some(path) = self.deleting.take() {
+            if key.code == KeyCode::Char('y') && key.modifiers.is_empty() {
+                self.delete_comment(&path);
+            }
+            return;
+        }
         if let Some(help) = self.help {
             self.on_help_key(key.code, help.scroll);
             return;
@@ -1248,6 +1356,11 @@ impl App {
         let max_scroll = hits.max_scroll;
         self.status = None;
         self.match_toast = None;
+        // A click or wheel event while `D` asks cancels it and does nothing
+        // else.
+        if self.deleting.take().is_some() {
+            return;
+        }
         if let Some(Help { scroll }) = self.help {
             self.help = match wheel {
                 Some(delta) => Some(Help {
@@ -1276,6 +1389,8 @@ impl App {
             (Mode::Post { scroll }, None) => match target {
                 Some(Target::Comment(path)) => self.click_comment(path),
                 Some(Target::Reply(path)) => self.click_reply(path, scroll),
+                Some(Target::Edit(path)) => self.click_edit(path, scroll),
+                Some(Target::Delete(path)) => self.click_delete(path),
                 _ => {}
             },
             (Mode::Profile, Some(delta)) => self.move_profile(delta),
@@ -1348,21 +1463,52 @@ impl App {
     /// stale region) is ignored. The click itself doesn't scroll; opening the
     /// composer may, to keep the header above it (see `open_composer`).
     fn click_reply(&mut self, path: CommentPath, scroll: u16) {
+        if self.click_focus(path, false) {
+            self.open_composer(scroll);
+        }
+    }
+
+    /// Focuses the comment whose `Edit` label was clicked and opens the
+    /// composer to edit it, like `e`. A stale region is ignored.
+    fn click_edit(&mut self, path: CommentPath, scroll: u16) {
+        if self.click_focus(path, true) {
+            self.open_editor(scroll);
+        }
+    }
+
+    /// Focuses the comment whose `Delete` label was clicked and asks, like
+    /// `D`. A stale region is ignored.
+    fn click_delete(&mut self, path: CommentPath) {
+        if self.click_focus(path.clone(), true) {
+            self.deleting = Some(path);
+        }
+    }
+
+    /// For a click on a comment's action label: focuses the comment at
+    /// `path`, without a reveal (it is on screen where it was clicked), and
+    /// says whether it did. A comment that is no longer visible (a stale
+    /// region) is ignored, and so is one that isn't yours to edit when
+    /// `yours` is set.
+    fn click_focus(&mut self, path: CommentPath, yours: bool) -> bool {
         let Some(i) = self.shown_index() else {
-            return;
+            return false;
         };
-        if self
+        let ok = self
             .thread
             .visible(&self.posts[i].comments)
             .iter()
-            .any(|s| s.path == path)
-        {
-            if self.thread.focus.as_ref() != Some(&path) {
-                self.thread.focus = Some(path);
-                self.thread.reveal = false;
-            }
-            self.open_composer(scroll);
+            .any(|s| s.path == path && (!yours || s.comment.editable()));
+        if ok && self.thread.focus.as_ref() != Some(&path) {
+            self.thread.focus = Some(path);
+            self.thread.reveal = false;
         }
+        ok
+    }
+
+    /// The focused comment of the open post, if any.
+    fn focused_comment(&self) -> Option<&Comment> {
+        let post = self.shown_post()?;
+        comment(&post.comments, self.thread.focus.as_ref()?)
     }
 
     /// Opens the composer on an empty draft. It answers the focused comment,
@@ -1372,6 +1518,23 @@ impl App {
     /// it already is, or with nothing focused). `scroll` is kept for Esc.
     fn open_composer(&mut self, scroll: u16) {
         self.draft.clear();
+        self.editing = false;
+        self.thread.reveal = true;
+        self.mode = Mode::Compose {
+            scroll,
+            restore: scroll,
+        };
+    }
+
+    /// Opens the composer to edit the focused comment (one of yours, not a
+    /// stub): the draft is its body, the cursor at the end. It docks and
+    /// reveals like the reply composer, and Esc goes back the same way.
+    fn open_editor(&mut self, scroll: u16) {
+        let Some(body) = self.focused_comment().map(|c| c.body.to_string()) else {
+            return;
+        };
+        self.draft = body;
+        self.editing = true;
         self.thread.reveal = true;
         self.mode = Mode::Compose {
             scroll,
@@ -1392,6 +1555,7 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 self.draft.clear();
+                self.editing = false;
                 // A reveal asked for on opening and not drawn yet would move
                 // the restored scroll.
                 self.thread.reveal = false;
@@ -1456,6 +1620,10 @@ impl App {
     /// keeps the composer open. The new comment takes the focus and is
     /// revealed once, like `n`/`p`.
     fn submit(&mut self, scroll: u16) {
+        if self.editing {
+            self.save_edit(scroll);
+            return;
+        }
         let body = self.draft.trim();
         if body.is_empty() {
             return;
@@ -1466,11 +1634,7 @@ impl App {
         // The profile this post was opened from, if any, keeps its Comments
         // selection by identity: the insert may shift its path, or put your
         // new comment before it in u/you's list.
-        let kept = self.profile.as_ref().map(|profile| {
-            let list = self.profile_comments(profile.author);
-            let at = |n: usize| list.get(n).cloned();
-            (at(profile.comments.selected), at(profile.comments.offset))
-        });
+        let kept = self.kept_entries();
         let comment = Comment::yours(body.to_owned());
         let parent = self.thread.focus.clone();
         let post = &mut self.posts[i];
@@ -1489,8 +1653,13 @@ impl App {
         };
         post.comment_count = post.comment_count.saturating_add(1);
         self.thread.make_room(&at);
-        if let Some((selected, offset)) = kept {
-            self.follow_profile_comments(i, &at, selected, offset);
+        if let Some(kept) = kept {
+            self.follow_profile_comments(kept, |post, mut path| {
+                if post == i {
+                    shift(&mut path, &at);
+                }
+                Some(path)
+            });
         }
         // A post view kept to go back to, on this same post (the feed's
         // selected one), follows the insert like the open thread does.
@@ -1522,36 +1691,167 @@ impl App {
         }
     }
 
-    /// After a comment is inserted at `at` on post `post`: the profile's
-    /// Comments selection and scroll go back to the entries they were on,
-    /// `selected` and `offset`, their paths shifted like `make_room` shifts
-    /// the thread's.
+    /// Saves the edit composer's draft, trimmed, as the focused comment's
+    /// body. Blank text does nothing and keeps the composer open. Text equal
+    /// to the body just closes it. Otherwise the comment is marked edited;
+    /// its path, score, vote, age, replies and collapse state stay, and so
+    /// does the focus.
+    fn save_edit(&mut self, scroll: u16) {
+        let text = self.draft.trim();
+        if text.is_empty() {
+            return;
+        }
+        let Some(i) = self.shown_index() else {
+            return;
+        };
+        let Some(path) = self.thread.focus.clone() else {
+            return;
+        };
+        let Some(comment) = comment_mut(&mut self.posts[i].comments, &path) else {
+            return;
+        };
+        if comment.body != text {
+            comment.body = Cow::Owned(text.to_owned());
+            comment.edited = true;
+            self.status = Some("Comment edited");
+            // The edit may have taken the find's last match away.
+            self.drop_finds_without_a_match(i);
+        }
+        self.draft.clear();
+        self.editing = false;
+        self.mode = Mode::Post { scroll };
+    }
+
+    /// Deletes your comment at `path` (the focused one) on the open post,
+    /// after `y`. With replies it becomes a `[deleted]` stub in place, and
+    /// nothing moves. Without, it is removed, and so is every stub above it
+    /// that is left with no replies; `comment_count` drops by as many, the
+    /// later siblings' paths close the gap everywhere a path is held, and
+    /// the focus moves on (see `successor`). Someone else's comment, or a
+    /// stub, is never deleted.
+    fn delete_comment(&mut self, path: &[usize]) {
+        let Some(i) = self.shown_index() else {
+            return;
+        };
+        let kept = self.kept_entries();
+        let post = &mut self.posts[i];
+        let Some(target) = comment_mut(&mut post.comments, path) else {
+            return;
+        };
+        if !target.editable() {
+            return;
+        }
+        let removed = if target.replies.is_empty() {
+            // The topmost comment removed: the leaf, or the last stub above
+            // it left with no replies.
+            let mut top = path.to_vec();
+            let mut count = 0;
+            loop {
+                remove(&mut post.comments, &top);
+                count += 1;
+                let parent = &top[..top.len() - 1];
+                match comment(&post.comments, parent) {
+                    Some(stub) if stub.deleted && stub.replies.is_empty() => {
+                        top.truncate(top.len() - 1);
+                    }
+                    _ => break,
+                }
+            }
+            post.comment_count = post.comment_count.saturating_sub(count);
+            Some(top)
+        } else {
+            target.deleted = true;
+            target.edited = false;
+            target.body = Cow::Borrowed("");
+            None
+        };
+        if let Some(top) = &removed {
+            let next = successor(&self.posts[i].comments, top);
+            self.thread.close_gap(top, next.clone());
+            // A post view kept to go back to, on this same post (the feed's
+            // selected one), closes the gap like the open thread does.
+            let origin_post = self.view.get(self.selected).copied();
+            if let Some(Profile {
+                origin: Origin::Post { thread, .. },
+                ..
+            }) = &mut self.profile
+                && origin_post == Some(i)
+            {
+                thread.close_gap(top, next);
+            }
+        }
+        if let Some(kept) = kept {
+            // A stub stays where it was but leaves u/you's list, like a
+            // removed comment.
+            self.follow_profile_comments(kept, |post, path| match &removed {
+                Some(top) if post == i => unshift(&path, top),
+                _ => Some(path),
+            });
+        }
+        self.drop_finds_without_a_match(i);
+        self.status = Some("Comment deleted");
+        // Rows, and maybe paths, moved since the last frame.
+        self.drop_regions();
+    }
+
+    /// Clears the open find, and a find kept with the post view a profile
+    /// was opened from, when it is on post `post` and nothing there matches
+    /// it any more (after an edit or a delete): a find is only kept while it
+    /// has a match.
+    fn drop_finds_without_a_match(&mut self, post: usize) {
+        let comments = &self.posts[post].comments;
+        let gone = |find: &Find| find_matches(comments, &Query::phrase(&find.text)).is_empty();
+        if self.shown_index() == Some(post) && self.find.as_ref().is_some_and(gone) {
+            self.find = None;
+        }
+        let origin_post = self.view.get(self.selected).copied();
+        if let Some(Profile {
+            origin: Origin::Post { find, .. },
+            ..
+        }) = &mut self.profile
+            && origin_post == Some(post)
+            && find.as_ref().is_some_and(gone)
+        {
+            *find = None;
+        }
+    }
+
+    /// The open profile's Comments selection and scroll, by post and path,
+    /// so `follow_profile_comments` can find them again after a change to a
+    /// tree. `None` with no profile.
+    fn kept_entries(&self) -> Option<KeptEntries> {
+        let profile = self.profile.as_ref()?;
+        let list = self.profile_comments(profile.author);
+        let at = |n: usize| list.get(n).cloned();
+        Some((at(profile.comments.selected), at(profile.comments.offset)))
+    }
+
+    /// After a change to a tree: the profile's Comments selection and scroll
+    /// go back to the entries they were on (`kept`), each path moved by
+    /// `moved` (`None` for a comment that was removed). One no longer in the
+    /// list (removed, or left as a stub) keeps its index instead, so the
+    /// entry that took its place is selected, or the new last one, and the
+    /// scroll is clamped to the selection.
     fn follow_profile_comments(
         &mut self,
-        post: usize,
-        at: &[usize],
-        selected: Option<(usize, CommentPath)>,
-        offset: Option<(usize, CommentPath)>,
+        kept: KeptEntries,
+        moved: impl Fn(usize, CommentPath) -> Option<CommentPath>,
     ) {
         let Some(profile) = &self.profile else {
             return;
         };
         let list = self.profile_comments(profile.author);
         let find = |entry: Option<(usize, CommentPath)>| {
-            let (i, mut path) = entry?;
-            if i == post {
-                shift(&mut path, at);
-            }
+            let (i, path) = entry?;
+            let path = moved(i, path)?;
             list.iter().position(|(j, p)| *j == i && *p == path)
         };
-        let (selected, offset) = (find(selected), find(offset));
+        let (selected, offset) = (find(kept.0), find(kept.1));
+        let last = list.len().saturating_sub(1);
         if let Some(profile) = &mut self.profile {
-            if let Some(selected) = selected {
-                profile.comments.selected = selected;
-            }
-            if let Some(offset) = offset {
-                profile.comments.offset = offset;
-            }
+            let spot = &mut profile.comments;
+            spot.selected = selected.unwrap_or(spot.selected).min(last);
+            spot.offset = offset.unwrap_or(spot.offset).min(spot.selected);
         }
     }
 
@@ -1899,6 +2199,12 @@ impl App {
     fn on_post_key(&mut self, code: KeyCode, scroll: u16) {
         let focus = self.thread.focus.clone();
         let finding = self.find.is_some();
+        // A `[deleted]` stub is no one's: these keys refuse it.
+        let stub = self.focused_comment().is_some_and(|c| c.deleted);
+        if stub && matches!(code, KeyCode::Char('a' | 'z' | 'r' | 'e' | 'D' | 'u')) {
+            self.status = Some(DELETED);
+            return;
+        }
         let scroll = match code {
             KeyCode::Esc if finding => {
                 self.find = None;
@@ -1970,6 +2276,25 @@ impl App {
             KeyCode::Char('r') => {
                 self.open_composer(scroll);
                 return;
+            }
+            KeyCode::Char('e') => {
+                match self.focused_comment() {
+                    Some(comment) if comment.mine => {
+                        self.open_editor(scroll);
+                        return;
+                    }
+                    Some(_) => self.status = Some("You can only edit your own comments"),
+                    None => {}
+                }
+                scroll
+            }
+            KeyCode::Char('D') => {
+                match self.focused_comment() {
+                    Some(comment) if comment.mine => self.deleting = focus,
+                    Some(_) => self.status = Some("You can only delete your own comments"),
+                    None => {}
+                }
+                scroll
             }
             KeyCode::Char('/') => {
                 self.open_find(scroll);
@@ -6481,5 +6806,859 @@ mod tests {
         assert_eq!(app.help, None);
         app.help = Some(Help::default());
         assert_eq!(snapshot(&app), before);
+    }
+
+    // ---- Editing and deleting your comments ----
+
+    fn mine(body: &str) -> Comment {
+        Comment::yours(body.to_owned())
+    }
+
+    /// A post whose tree mixes seeded comments and yours, in display order:
+    /// a, one (yours), one-a (yours, under one), b, two (yours), three
+    /// (yours), three-a and three-b (yours, under three), f. Seeded bodies
+    /// are all "seed text", so no `o` and no `three` in them.
+    fn edit_sample() -> App {
+        let c = |author, score| data::c(author, score, 1, "seed text");
+        let mut thread = post(0, 50, 1, "thread");
+        thread.comment_count = 20;
+        thread.comments = vec![
+            c("a", 10).with(vec![mine("one").with(vec![mine("one-a")]), c("b", 20)]),
+            mine("two"),
+            mine("three").with(vec![mine("three-a"), mine("three-b")]),
+            c("f", 60),
+        ];
+        App::with_data(vec![group("Joined", true)], vec![thread])
+    }
+
+    /// Your comments by body, seeded ones by author, stubs as `[deleted]`.
+    fn name(comment: &Comment) -> String {
+        if comment.deleted {
+            "[deleted]".to_owned()
+        } else if comment.mine {
+            comment.body.to_string()
+        } else {
+            comment.author.to_owned()
+        }
+    }
+
+    /// The whole tree of the shown post in pre-order, one space per level.
+    fn outline(app: &App) -> Vec<String> {
+        fn walk(comments: &[Comment], depth: usize, out: &mut Vec<String>) {
+            for comment in comments {
+                out.push(format!("{}{}", " ".repeat(depth), name(comment)));
+                walk(&comment.replies, depth + 1, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&app.shown_post().unwrap().comments, 0, &mut out);
+        out
+    }
+
+    fn focus_name(app: &App) -> Option<String> {
+        app.focused_comment().map(name)
+    }
+
+    fn visible_names(app: &App) -> Vec<String> {
+        app.thread
+            .visible(&app.shown_post().unwrap().comments)
+            .iter()
+            .map(|s| name(s.comment))
+            .collect()
+    }
+
+    /// `··· N more comments`: the count minus the comments in the tree.
+    fn more(app: &App) -> u32 {
+        let post = app.shown_post().unwrap();
+        post.comment_count - post.comments.iter().map(Comment::total).sum::<u32>()
+    }
+
+    /// Opens the post if needed and focuses the `n`th visible comment.
+    fn focus_nth(app: &mut App, n: usize) {
+        if app.mode == Mode::Feed {
+            press(app, KeyCode::Enter);
+        }
+        unfocus(app);
+        for _ in 0..n {
+            press(app, KeyCode::Char('n'));
+        }
+    }
+
+    /// `D`, then `y`.
+    fn delete(app: &mut App) {
+        press(app, KeyCode::Char('D'));
+        assert_eq!(app.deleting, app.thread.focus, "D asks about the focus");
+        press(app, KeyCode::Char('y'));
+        assert_eq!(app.deleting, None);
+    }
+
+    fn outline_of(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn e_opens_the_composer_on_your_comment_prefilled() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        assert_eq!(focus_name(&app).as_deref(), Some("two"));
+        app.mode = Mode::Post { scroll: 4 };
+        app.thread.reveal = false;
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(
+            app.mode,
+            Mode::Compose {
+                scroll: 4,
+                restore: 4
+            }
+        );
+        assert!(app.editing);
+        assert_eq!(app.draft, "two", "the current body, the cursor at its end");
+        assert!(app.thread.reveal, "it reveals the focused header, like r");
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        // It types like the reply composer: every printable key, none acting.
+        press_str(&mut app, "!qaz");
+        assert_eq!(app.draft, "two!qaz");
+        assert!(!app.should_quit);
+        assert_eq!(at(&app, &[1]).score, 1);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(app.draft, "two!qa");
+        // The 500-char limit counts the prefilled text.
+        app.draft = "x".repeat(MAX_COMMENT_CHARS - 1);
+        press_str(&mut app, "yz");
+        assert_eq!(app.draft.chars().count(), MAX_COMMENT_CHARS);
+        assert!(app.draft.ends_with('y'));
+        // `r` afterwards opens an empty reply composer, not an editor.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('r'));
+        assert!(!app.editing);
+        assert_eq!(app.draft, "");
+    }
+
+    #[test]
+    fn an_edit_replaces_the_body_and_marks_the_comment_edited() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 6);
+        assert_eq!(focus_name(&app).as_deref(), Some("three"));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('z'));
+        let before = at(&app, &[2]).clone();
+        assert_eq!((before.score, before.vote), (-1, Vote::Down));
+        let count = app.posts[0].comment_count;
+        press(&mut app, KeyCode::Char('e'));
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        press_str(&mut app, "  three, edited  ");
+        press(&mut app, KeyCode::Enter);
+        let after = at(&app, &[2]);
+        assert_eq!(after.body, "three, edited", "trimmed");
+        assert!(after.edited && after.mine && !after.deleted);
+        assert_eq!((after.score, after.vote), (-1, Vote::Down));
+        assert_eq!(after.hours_ago, before.hours_ago);
+        assert_eq!(after.replies.len(), 2);
+        assert_eq!(app.status, Some("Comment edited"));
+        assert_eq!(app.thread.focus, Some(vec![2]), "the focus stays");
+        assert!(app.thread.collapsed.contains(&vec![2]), "still collapsed");
+        assert!(matches!(app.mode, Mode::Post { .. }));
+        assert!(!app.editing && app.draft.is_empty());
+        assert_eq!(app.posts[0].comment_count, count);
+        assert_eq!(
+            outline(&app),
+            outline_of(&[
+                "a",
+                " one",
+                "  one-a",
+                " b",
+                "two",
+                "three, edited",
+                " three-a",
+                " three-b",
+                "f"
+            ]),
+            "nothing inserted or moved"
+        );
+        // Edited again, it stays edited.
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.draft, "three, edited");
+        press_str(&mut app, "!");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(at(&app, &[2]).body, "three, edited!");
+    }
+
+    #[test]
+    fn an_unchanged_or_blank_edit_changes_nothing() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        // Unchanged: the composer closes, and nothing changes.
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::Post { .. }));
+        assert!(!at(&app, &[1]).edited && !app.editing);
+        assert_eq!(app.status, None);
+        // The same once trimmed.
+        press(&mut app, KeyCode::Char('e'));
+        press_str(&mut app, "   ");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::Post { .. }));
+        assert!(!at(&app, &[1]).edited);
+        assert_eq!(app.status, None);
+        // Blank: nothing, and the composer stays open.
+        press(&mut app, KeyCode::Char('e'));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::Compose { .. }) && app.editing);
+        press_str(&mut app, " \u{a0} ");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::Compose { .. }) && app.editing);
+        assert_eq!(app.draft, " \u{a0} ");
+        assert_eq!(at(&app, &[1]).body, "two");
+        assert!(!at(&app, &[1]).edited);
+    }
+
+    #[test]
+    fn esc_from_the_edit_composer_restores_the_scroll_and_the_comment() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        app.mode = Mode::Post { scroll: 7 };
+        press(&mut app, KeyCode::Char('e'));
+        // As if the first frame had scrolled to keep the header visible.
+        app.mode = Mode::Compose {
+            scroll: 2,
+            restore: 7,
+        };
+        press_str(&mut app, " changed");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Post { scroll: 7 });
+        assert_eq!(at(&app, &[1]).body, "two");
+        assert!(!at(&app, &[1]).edited);
+        assert!(!app.editing && app.draft.is_empty() && !app.thread.reveal);
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        assert_eq!(app.status, None);
+    }
+
+    #[test]
+    fn e_and_d_refuse_someone_elses_comment_and_do_nothing_unfocused() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 1);
+        assert_eq!(focus_name(&app).as_deref(), Some("a"));
+        let tree = outline(&app);
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.status, Some("You can only edit your own comments"));
+        assert!(matches!(app.mode, Mode::Post { .. }) && !app.editing);
+        press(&mut app, KeyCode::Char('D'));
+        assert_eq!(app.status, Some("You can only delete your own comments"));
+        assert_eq!(app.deleting, None);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(outline(&app), tree);
+        unfocus(&mut app);
+        for key in ['e', 'D', 'y'] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(app.status, None, "{key}");
+            assert!(matches!(app.mode, Mode::Post { .. }), "{key}");
+            assert_eq!(app.deleting, None, "{key}");
+        }
+        assert_eq!(outline(&app), tree);
+    }
+
+    #[test]
+    fn d_asks_first_and_only_y_deletes() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        let tree = outline(&app);
+        press(&mut app, KeyCode::Char('D'));
+        assert_eq!(app.deleting, Some(vec![1]));
+        assert_eq!(app.status, None);
+        assert_eq!(outline(&app), tree, "nothing yet");
+        // Any other key cancels and does nothing else.
+        for code in [
+            KeyCode::Char('n'),
+            KeyCode::Char('q'),
+            KeyCode::Esc,
+            KeyCode::Char('Y'),
+            KeyCode::Char('a'),
+            KeyCode::Enter,
+            KeyCode::Char('?'),
+        ] {
+            app.mode = Mode::Post { scroll: 3 };
+            if app.deleting.is_none() {
+                press(&mut app, KeyCode::Char('D'));
+            }
+            press(&mut app, code);
+            assert_eq!(app.deleting, None, "{code:?}");
+            assert_eq!(app.mode, Mode::Post { scroll: 3 }, "{code:?}");
+            assert_eq!(app.thread.focus, Some(vec![1]), "{code:?}");
+            assert!(app.thread.collapsed.is_empty(), "{code:?}");
+            assert_eq!(at(&app, &[1]).score, 1, "{code:?}");
+            assert_eq!(app.help, None, "{code:?}");
+            assert_eq!(outline(&app), tree, "{code:?}");
+        }
+        // Ctrl-Y isn't `y`.
+        press(&mut app, KeyCode::Char('D'));
+        app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert_eq!((app.deleting.clone(), outline(&app)), (None, tree.clone()));
+        // So do a click and a wheel notch.
+        app.hits = Some(Hits::default());
+        press(&mut app, KeyCode::Char('D'));
+        mouse(&mut app, MouseEventKind::ScrollDown, 1, 1);
+        assert_eq!(app.deleting, None);
+        assert_eq!(app.mode, Mode::Post { scroll: 3 }, "the wheel only cancels");
+        press(&mut app, KeyCode::Char('D'));
+        click_target(&mut app, Target::Comment(vec![3]));
+        assert_eq!(app.deleting, None);
+        assert_eq!(app.thread.focus, Some(vec![1]), "the click only cancels");
+        assert_eq!(outline(&app), tree);
+        // Ignored mouse events don't answer.
+        press(&mut app, KeyCode::Char('D'));
+        mouse(&mut app, MouseEventKind::Moved, 1, 1);
+        assert_eq!(app.deleting, Some(vec![1]));
+        // `y` deletes.
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.status, Some("Comment deleted"));
+        assert!(!outline(&app).contains(&"two".to_owned()));
+        // Ctrl-C still quits while asking.
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        press(&mut app, KeyCode::Char('D'));
+        ctrl_c(&mut app);
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn deleting_a_leaf_removes_it_and_closes_the_gap() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 6);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.thread.collapsed, HashSet::from([vec![2]]));
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(focus_name(&app).as_deref(), Some("two"));
+        let (count, hidden) = (app.posts[0].comment_count, more(&app));
+        app.thread.reveal = false;
+        delete(&mut app);
+        assert_eq!(
+            outline(&app),
+            outline_of(&[
+                "a", " one", "  one-a", " b", "three", " three-a", " three-b", "f"
+            ])
+        );
+        assert_eq!(app.posts[0].comment_count, count - 1);
+        assert_eq!(more(&app), hidden, "N more comments is the same");
+        assert_eq!(
+            app.thread.collapsed,
+            HashSet::from([vec![1]]),
+            "three moved up and is still collapsed"
+        );
+        assert_eq!(at(&app, &[2]).author, "f");
+        // The focus goes to the next sibling, which took its place.
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        assert_eq!(focus_name(&app).as_deref(), Some("three"));
+        assert!(app.thread.reveal, "revealed once, like n/p");
+        assert_eq!(app.status, Some("Comment deleted"));
+        assert_eq!(
+            visible_names(&app),
+            outline_of(&["a", "one", "one-a", "b", "three", "f"])
+        );
+        // `n` and votes reach the comments meant.
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!((at(&app, &[2]).author, at(&app, &[2]).score), ("f", 61));
+    }
+
+    #[test]
+    fn deleting_a_comment_with_replies_leaves_a_stub() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 6);
+        let (count, hidden) = (app.posts[0].comment_count, more(&app));
+        app.thread.reveal = false;
+        delete(&mut app);
+        let stub = at(&app, &[2]);
+        assert!(stub.deleted && stub.body.is_empty() && stub.mine);
+        assert_eq!(stub.replies.len(), 2);
+        assert_eq!(app.posts[0].comment_count, count, "nothing removed");
+        assert_eq!(more(&app), hidden);
+        assert_eq!(app.thread.focus, Some(vec![2]), "the stub keeps the focus");
+        assert_eq!(app.status, Some("Comment deleted"));
+        assert_eq!(
+            outline(&app),
+            outline_of(&[
+                "a",
+                " one",
+                "  one-a",
+                " b",
+                "two",
+                "[deleted]",
+                " three-a",
+                " three-b",
+                "f"
+            ])
+        );
+    }
+
+    #[test]
+    fn a_stub_left_with_no_replies_goes_too() {
+        let mut app = edit_sample();
+        let (count, hidden) = (app.posts[0].comment_count, more(&app));
+        // one, which has a reply, becomes a stub; then deleting the reply
+        // removes both, and the focus goes to b, which took the stub's place.
+        focus_nth(&mut app, 2);
+        delete(&mut app);
+        assert_eq!(focus_name(&app).as_deref(), Some("[deleted]"));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(focus_name(&app).as_deref(), Some("one-a"));
+        delete(&mut app);
+        assert_eq!(app.posts[0].comment_count, count - 2);
+        assert_eq!(more(&app), hidden);
+        assert_eq!(app.thread.focus, Some(vec![0, 0]));
+        assert_eq!(focus_name(&app).as_deref(), Some("b"));
+        assert_eq!(
+            outline(&app),
+            outline_of(&["a", " b", "two", "three", " three-a", " three-b", "f"])
+        );
+
+        // Up several levels: x and y are stubs, deleting z removes all
+        // three, and the focus goes to the previous sibling.
+        let mut thread = post(0, 50, 1, "chain");
+        thread.comment_count = 10;
+        thread.comments = vec![
+            data::c("s", 5, 1, "seed text"),
+            mine("x").with(vec![mine("y").with(vec![mine("z")])]),
+        ];
+        let mut app = App::with_data(vec![group("Joined", true)], vec![thread]);
+        focus_nth(&mut app, 2);
+        delete(&mut app);
+        press(&mut app, KeyCode::Char('n'));
+        delete(&mut app);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(focus_name(&app).as_deref(), Some("z"));
+        assert_eq!(
+            outline(&app),
+            outline_of(&["s", "[deleted]", " [deleted]", "  z"])
+        );
+        delete(&mut app);
+        assert_eq!(outline(&app), outline_of(&["s"]));
+        assert_eq!(app.posts[0].comment_count, 7);
+        assert_eq!(app.thread.focus, Some(vec![0]));
+    }
+
+    #[test]
+    fn the_focus_after_a_delete_goes_next_then_previous_then_to_the_parent() {
+        // The next sibling is checked in `deleting_a_leaf_...`.
+        let mut app = edit_sample();
+        focus_nth(&mut app, 8);
+        assert_eq!(focus_name(&app).as_deref(), Some("three-b"));
+        delete(&mut app);
+        assert_eq!(app.thread.focus, Some(vec![2, 0]), "the previous sibling");
+        assert_eq!(focus_name(&app).as_deref(), Some("three-a"));
+
+        let mut app = edit_sample();
+        focus_nth(&mut app, 3);
+        assert_eq!(focus_name(&app).as_deref(), Some("one-a"));
+        delete(&mut app);
+        assert_eq!(app.thread.focus, Some(vec![0, 0]), "the parent");
+        assert_eq!(focus_name(&app).as_deref(), Some("one"));
+
+        // The post's last comment: nothing is focused.
+        let mut thread = post(0, 50, 1, "solo");
+        thread.comment_count = 1;
+        thread.comments = vec![mine("solo")];
+        let mut app = App::with_data(vec![group("Joined", true)], vec![thread]);
+        focus_nth(&mut app, 1);
+        delete(&mut app);
+        assert_eq!(app.thread.focus, None);
+        assert!(app.posts[0].comments.is_empty());
+        assert_eq!(app.posts[0].comment_count, 0);
+        assert_eq!(app.status, Some("Comment deleted"));
+        // And the comment keys do nothing on the empty post.
+        for key in ['n', 'p', 'e', 'D', 'y'] {
+            press(&mut app, KeyCode::Char(key));
+        }
+        assert_eq!(
+            (app.thread.focus.clone(), app.deleting.clone()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_stub_refuses_votes_replies_edits_deletes_and_its_profile() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 6);
+        delete(&mut app);
+        let before = format!("{:?}", app.posts);
+        for key in ['a', 'z', 'r', 'e', 'D', 'u'] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(app.status, Some(DELETED), "{key}");
+            assert!(matches!(app.mode, Mode::Post { .. }), "{key}");
+            assert_eq!(app.profile, None, "{key}");
+            assert_eq!(app.deleting, None, "{key}");
+            assert!(!app.editing, "{key}");
+            assert_eq!(format!("{:?}", app.posts), before, "{key}");
+        }
+        // It is focused by `n`/`p` and collapses like any comment.
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(focus_name(&app).as_deref(), Some("three-a"));
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(focus_name(&app).as_deref(), Some("[deleted]"));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.thread.collapsed.contains(&vec![2]));
+        assert_eq!(
+            visible_names(&app),
+            outline_of(&["a", "one", "one-a", "b", "two", "[deleted]", "f"])
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(focus_name(&app).as_deref(), Some("f"));
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(visible_names(&app).len(), 9);
+        // A click on its header focuses it, and collapses it once focused.
+        unfocus(&mut app);
+        click_target(&mut app, Target::Comment(vec![2]));
+        assert_eq!(app.thread.focus, Some(vec![2]));
+        click_target(&mut app, Target::Comment(vec![2]));
+        assert!(app.thread.collapsed.contains(&vec![2]));
+        // And the post's keys still act on the post.
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Post saved"));
+    }
+
+    #[test]
+    fn a_delete_in_a_post_opened_from_a_profile_keeps_the_post_view_it_came_from() {
+        // The kept focus is on another comment: it follows its comment.
+        let mut app = edit_sample();
+        focus_nth(&mut app, 6);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(focus_name(&app).as_deref(), Some("f"));
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(profile(&app).author, "f");
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(focus_name(&app).as_deref(), Some("f"));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Char('p'));
+        }
+        assert_eq!(focus_name(&app).as_deref(), Some("two"));
+        delete(&mut app);
+        assert_eq!(app.posts[0].comments.len(), 3);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.mode, Mode::Profile);
+        assert_eq!(profile(&app).comments.selected, 0);
+        assert_eq!(
+            app.profile_comments("f"),
+            vec![(0, vec![2])],
+            "the same list"
+        );
+        press(&mut app, KeyCode::Char('q'));
+        assert!(matches!(app.mode, Mode::Post { .. }));
+        assert_eq!(app.thread.focus, Some(vec![2]));
+        assert_eq!(focus_name(&app).as_deref(), Some("f"));
+        assert_eq!(app.thread.collapsed, HashSet::from([vec![1]]));
+        assert_eq!(collapsed_names(&app), ["three"]);
+
+        // The kept focus is on the comment deleted: it moves by the rule.
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(profile(&app).author, "you");
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(focus_name(&app).as_deref(), Some("two"));
+        delete(&mut app);
+        assert_eq!(focus_name(&app).as_deref(), Some("three"));
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(profile(&app).comments.selected, 2, "the entry after two");
+        assert!(matches!(app.profile_entry(), Some(Entry::Comment(0, path)) if path == [1]));
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        assert_eq!(focus_name(&app).as_deref(), Some("three"));
+        assert!(app.thread.reveal, "a moved kept focus is revealed");
+    }
+
+    fn collapsed_names(app: &App) -> Vec<String> {
+        app.thread
+            .visible(&app.shown_post().unwrap().comments)
+            .iter()
+            .filter(|s| s.collapsed)
+            .map(|s| name(s.comment))
+            .collect()
+    }
+
+    fn your_entries(app: &App) -> Vec<String> {
+        app.profile_comments(YOU_FOR_TESTS)
+            .iter()
+            .map(|(i, path)| name(comment(&app.posts[*i].comments, path).unwrap()))
+            .collect()
+    }
+
+    const YOU_FOR_TESTS: &str = data::YOU;
+
+    #[test]
+    fn your_comments_tab_keeps_its_place_across_deletes() {
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(
+            your_entries(&app),
+            ["one", "one-a", "two", "three", "three-a", "three-b"]
+        );
+        press(&mut app, KeyCode::Char('G'));
+        // As if the renderer had scrolled to three.
+        app.profile.as_mut().unwrap().comments.offset = 3;
+        // An edit shows the new text there.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(focus_name(&app).as_deref(), Some("three-b"));
+        press(&mut app, KeyCode::Char('e'));
+        press_str(&mut app, "!");
+        press(&mut app, KeyCode::Enter);
+        // A delete before the selection: it stays on three-b, and the
+        // scroll on three.
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('p'));
+        }
+        assert_eq!(focus_name(&app).as_deref(), Some("two"));
+        delete(&mut app);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(
+            your_entries(&app),
+            ["one", "one-a", "three", "three-a", "three-b!"]
+        );
+        assert_eq!(
+            profile(&app).comments,
+            Spot {
+                selected: 4,
+                offset: 2
+            }
+        );
+        // The selected entry deleted: the new last one is selected.
+        press(&mut app, KeyCode::Enter);
+        delete(&mut app);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(your_entries(&app), ["one", "one-a", "three", "three-a"]);
+        assert_eq!(
+            profile(&app).comments,
+            Spot {
+                selected: 3,
+                offset: 2
+            }
+        );
+        // A stub leaves the list: the entry that took its index is selected.
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(focus_name(&app).as_deref(), Some("three"));
+        delete(&mut app);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(your_entries(&app), ["one", "one-a", "three-a"]);
+        assert_eq!(
+            profile(&app).comments,
+            Spot {
+                selected: 2,
+                offset: 2
+            }
+        );
+        let karma = app.karma_of(YOU_FOR_TESTS);
+        assert_eq!((karma.comments, karma.comment), (3, 3), "no stub counted");
+        // The stub's last reply takes it along; the scroll is clamped.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(focus_name(&app).as_deref(), Some("three-a"));
+        delete(&mut app);
+        assert_eq!(focus_name(&app).as_deref(), Some("f"));
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(your_entries(&app), ["one", "one-a"]);
+        assert_eq!(
+            profile(&app).comments,
+            Spot {
+                selected: 1,
+                offset: 1
+            }
+        );
+        // Down to an empty tab.
+        for _ in 0..2 {
+            press(&mut app, KeyCode::Enter);
+            delete(&mut app);
+            press(&mut app, KeyCode::Char('q'));
+        }
+        assert!(app.profile_entries().is_empty());
+        assert_eq!(profile(&app).comments, Spot::default());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Profile, "nothing to open");
+        // Other people's profiles list the same comments, at their new paths.
+        assert_eq!(app.profile_comments("f"), vec![(0, vec![1])]);
+        assert_eq!(app.profile_comments("b"), vec![(0, vec![0, 0])]);
+    }
+
+    #[test]
+    fn the_find_follows_edits_and_deletes() {
+        // An edited comment matches by its new text.
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "zebra");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.find, None, "no match yet");
+        press(&mut app, KeyCode::Char('e'));
+        press_str(&mut app, " zebra");
+        press(&mut app, KeyCode::Enter);
+        unfocus(&mut app);
+        find_and_keep(&mut app, "zebra");
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        assert_eq!(app.match_number(), (1, 1));
+        // An edit that takes the last match away clears the find.
+        press(&mut app, KeyCode::Char('e'));
+        for _ in 0..6 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(at(&app, &[1]).body, "two");
+        assert_eq!(app.find, None);
+
+        // A delete takes a match away; the find stays with the others, and
+        // the focus follows the rule even onto a comment that isn't one.
+        let mut app = edit_sample();
+        press(&mut app, KeyCode::Enter);
+        find_and_keep(&mut app, "o");
+        assert_eq!(app.match_number(), (1, 3));
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(focus_name(&app).as_deref(), Some("two"));
+        delete(&mut app);
+        assert!(app.find.is_some());
+        assert_eq!(focus_name(&app).as_deref(), Some("three"));
+        assert_eq!(app.match_number(), (0, 2));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.match_toast, Some((1, 2)), "wrapping to one");
+
+        // A stub matches nothing.
+        let mut app = edit_sample();
+        press(&mut app, KeyCode::Enter);
+        find_and_keep(&mut app, "three");
+        assert_eq!(app.match_number(), (1, 3));
+        delete(&mut app);
+        assert_eq!(focus_name(&app).as_deref(), Some("[deleted]"));
+        assert_eq!(app.match_number(), (0, 2));
+
+        // A delete that leaves no match clears the find.
+        let mut app = edit_sample();
+        press(&mut app, KeyCode::Enter);
+        find_and_keep(&mut app, "two");
+        delete(&mut app);
+        assert_eq!(app.find, None);
+        assert_eq!(focus_name(&app).as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn edit_and_delete_clicks_focus_your_comment_and_act() {
+        let mut app = edit_sample();
+        press(&mut app, KeyCode::Enter);
+        app.mode = Mode::Post { scroll: 5 };
+        click_target(&mut app, Target::Edit(vec![1]));
+        assert_eq!(app.thread.focus, Some(vec![1]));
+        assert!(app.editing);
+        assert_eq!(app.draft, "two");
+        assert_eq!(
+            app.mode,
+            Mode::Compose {
+                scroll: 5,
+                restore: 5
+            }
+        );
+        press(&mut app, KeyCode::Esc);
+        click_target(&mut app, Target::Delete(vec![2, 0]));
+        assert_eq!(app.thread.focus, Some(vec![2, 0]));
+        assert_eq!(app.deleting, Some(vec![2, 0]));
+        assert!(!app.thread.reveal, "a click never scrolls");
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(focus_name(&app).as_deref(), Some("three-b"));
+        // Stale or out-of-place targets do nothing: someone else's comment,
+        // one under a collapsed comment, a stub, and the feed.
+        let tree = outline(&app);
+        for target in [Target::Edit(vec![0]), Target::Delete(vec![3])] {
+            click_target(&mut app, target.clone());
+            assert_eq!(app.thread.focus, Some(vec![2, 0]), "{target:?}");
+            assert_eq!((app.deleting.clone(), app.editing), (None, false));
+        }
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Enter);
+        click_target(&mut app, Target::Delete(vec![2, 0]));
+        assert_eq!(
+            (app.deleting.clone(), app.thread.focus.clone()),
+            (None, Some(vec![2]))
+        );
+        press(&mut app, KeyCode::Enter);
+        delete(&mut app);
+        assert_eq!(focus_name(&app).as_deref(), Some("[deleted]"));
+        click_target(&mut app, Target::Edit(vec![2]));
+        assert!(
+            !app.editing && matches!(app.mode, Mode::Post { .. }),
+            "a stub"
+        );
+        click_target(&mut app, Target::Delete(vec![2]));
+        assert_eq!(app.deleting, None, "a stub");
+        assert_ne!(outline(&app), tree);
+        press(&mut app, KeyCode::Char('q'));
+        click_target(&mut app, Target::Edit(vec![1]));
+        click_target(&mut app, Target::Delete(vec![1]));
+        assert_eq!(app.mode, Mode::Feed);
+        assert_eq!((app.deleting.clone(), app.editing), (None, false));
+    }
+
+    #[test]
+    fn e_d_and_y_do_nothing_or_are_typed_everywhere_else() {
+        let full = |app: &App| format!("{} {} {:?}", snapshot(app), app.editing, app.deleting);
+        // The feed and a profile: nothing.
+        let mut app = edit_sample();
+        let before = full(&app);
+        press_str(&mut app, "eDy");
+        assert_eq!(full(&app), before, "feed");
+        focus_nth(&mut app, 5);
+        press(&mut app, KeyCode::Char('u'));
+        for tab in ["posts", "comments"] {
+            let before = full(&app);
+            press_str(&mut app, "eDy");
+            assert_eq!(full(&app), before, "{tab}");
+            press(&mut app, KeyCode::Char('t'));
+        }
+        // `y` with nothing asked does nothing in the post view.
+        press(&mut app, KeyCode::Esc);
+        let before = full(&app);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(full(&app), before, "post view");
+        // Typed in search mode, the composer (either kind), the find bar and
+        // the form.
+        let mut app = edit_sample();
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "eDy");
+        assert_eq!(app.query, "eDy");
+        press(&mut app, KeyCode::Esc);
+        focus_nth(&mut app, 5);
+        press(&mut app, KeyCode::Char('r'));
+        press_str(&mut app, "eDy");
+        assert_eq!((app.draft.as_str(), app.editing), ("eDy", false));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('e'));
+        press_str(&mut app, "eDy");
+        assert_eq!((app.draft.as_str(), app.editing), ("twoeDy", true));
+        assert_eq!(app.deleting, None);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "eDy");
+        assert_eq!(app.find.as_ref().unwrap().text, "eDy");
+        assert_eq!(app.deleting, None);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('C'));
+        press_str(&mut app, "eDy");
+        assert_eq!(app.form.title, "eDy");
+        // Swallowed while the help is open, over the post view on your
+        // comment.
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        press(&mut app, KeyCode::Char('?'));
+        let before = full(&app);
+        press_str(&mut app, "eDy");
+        assert_eq!(full(&app), before, "help");
+        assert!(app.help.is_some());
     }
 }

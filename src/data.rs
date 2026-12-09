@@ -44,6 +44,15 @@ pub(crate) struct Comment {
     /// Written by you this session (see `Comment::yours`). Never saved, and
     /// never part of a state-file key.
     pub mine: bool,
+    /// One of yours whose text you changed after posting it (`e`). Its
+    /// header says `edited`. Session state only, like `mine`.
+    pub edited: bool,
+    /// One of yours deleted (`D`) while it had replies: a `[deleted]` stub
+    /// kept in place, at the same path, so its replies still read in order.
+    /// Its body is emptied, and it is no one's: it can't be voted on,
+    /// replied to, edited or deleted, never matches a find and isn't on any
+    /// profile. A deleted comment with no replies is removed instead.
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -109,6 +118,8 @@ pub(crate) fn c(author: &'static str, score: i32, hours_ago: u32, body: &'static
         replies: Vec::new(),
         vote: Vote::None,
         mine: false,
+        edited: false,
+        deleted: false,
     }
 }
 
@@ -124,7 +135,15 @@ impl Comment {
             replies: Vec::new(),
             vote: Vote::Up,
             mine: true,
+            edited: false,
+            deleted: false,
         }
+    }
+
+    /// Whether this is one of yours that you can still edit or delete: a
+    /// comment you wrote this session that isn't a `[deleted]` stub.
+    pub(crate) fn editable(&self) -> bool {
+        self.mine && !self.deleted
     }
 
     /// This comment plus all of its replies, recursively.

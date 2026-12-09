@@ -1525,6 +1525,68 @@ mod tests {
         );
     }
 
+    /// The votes of `vote_without_comments`, cast while comments of yours
+    /// were edited and deleted around them: an edited comment, a `[deleted]`
+    /// stub with an edited reply left in front of marco, and a leaf and a
+    /// stub's last reply (taking a stub along) deleted.
+    fn vote_with_edits_and_deletes(app: &mut App) {
+        press(app, "\nrfirst!\ne (edited)\n");
+        press(app, "rreply\npDy");
+        // A leaf, deleted.
+        esc(app);
+        press(app, "rgone\nDy");
+        // A stub and its last reply, deleted.
+        esc(app);
+        press(app, "rtemp\nrtemp reply\npDynDy");
+        let dead = &app.posts[0];
+        assert!(dead.comments[0].deleted && dead.comments[0].replies.len() == 1);
+        assert_eq!(dead.comments[1].author, "marco");
+        assert_eq!(dead.comment_count, 2, "the stub and its reply are left");
+        // Edit the stub's reply, then vote on lin and sam, pushed down one.
+        esc(app);
+        press(app, "nne!\n");
+        assert!(app.posts[0].comments[0].replies[0].edited);
+        press(app, "nnnznaq");
+        let dead = &app.posts[0];
+        let lin = &dead.comments[1].replies[0].replies[0];
+        assert_eq!((lin.author, lin.vote), ("lin", Vote::Down));
+        assert_eq!(
+            (dead.comments[2].author, dead.comments[2].vote),
+            ("sam", Vote::Up)
+        );
+    }
+
+    #[test]
+    fn edits_and_deletes_leave_the_saved_file_byte_for_byte_the_same() {
+        let dir = TempDir::new("edits-and-deletes");
+        let with = dir.0.join("with");
+        let without = dir.0.join("without");
+        run(&with, seed(), vote_with_edits_and_deletes);
+        run(&without, seed(), vote_without_comments);
+        let saved = fs::read(&with).unwrap();
+        assert_eq!(saved, fs::read(&without).unwrap());
+        assert_eq!(String::from_utf8(saved).unwrap(), VOTED);
+        // The next run starts with the seed tree, and writes it back the same.
+        let app = run(&with, seed(), |_| {});
+        let dead = find(&app, "dead code");
+        assert_eq!(dead.comments.len(), 2);
+        assert!(
+            dead.comments
+                .iter()
+                .all(|c| !c.mine && !c.edited && !c.deleted)
+        );
+        assert_eq!(dead.comment_count, seed().posts[0].comment_count);
+        assert_eq!(fs::read_to_string(&with).unwrap(), VOTED);
+        // Edits and deletes alone (the read undone with `m`) create no file.
+        let path = dir.0.join("alone");
+        run(&path, seed(), |app| {
+            press(app, "\nrmine\ne!\nrchild\npDynDy");
+            esc(app);
+            press(app, "rkept\ne?\nmq");
+        });
+        assert!(!path.exists(), "no file created");
+    }
+
     #[test]
     fn writing_comments_alone_saves_nothing() {
         let dir = TempDir::new("only-comments");
