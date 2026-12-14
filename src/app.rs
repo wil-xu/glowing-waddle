@@ -505,6 +505,10 @@ pub(crate) enum Target {
     /// The `Delete` label on the action row of one of your comments in the
     /// post view.
     Delete(CommentPath),
+    /// An option's row of a votable poll in the post view: the post, by
+    /// index into `posts`, and the option, by index into its options. Only
+    /// recorded while the poll takes your vote.
+    PollOption(usize, usize),
 }
 
 /// What the most recent frame drew where, written by the renderer on every
@@ -675,8 +679,8 @@ pub(crate) struct Query {
     pub groups: Vec<String>,
     pub authors: Vec<String>,
     pub flairs: Vec<String>,
-    /// `is:` values. Only `read` and `unread` match a post; any other value
-    /// matches none.
+    /// `is:` values. Only `read`, `unread` and `poll` match a post; any
+    /// other value matches none.
     pub states: Vec<String>,
 }
 
@@ -752,6 +756,7 @@ impl Query {
             || self.states.iter().any(|v| match v.as_str() {
                 "read" => post.read,
                 "unread" => !post.read,
+                "poll" => post.poll.is_some(),
                 _ => false,
             });
         if !(state
@@ -1102,6 +1107,33 @@ impl App {
         self.mode = Mode::Post { scroll: 0 };
     }
 
+    /// Votes for option `option` (from 0) of the open post's poll: its count
+    /// goes up by 1 and it becomes your choice, with the toast `Vote
+    /// recorded`. A closed poll toasts `This poll is closed` and one you
+    /// already voted on `You already voted`, changing nothing (a closed poll
+    /// says so first, voted on or not). No poll, or no such option: nothing.
+    /// The post's score, vote and read state and the feed stay as they are.
+    fn vote_poll(&mut self, option: usize) {
+        let Some(i) = self.shown_index() else {
+            return;
+        };
+        let Some(poll) = &mut self.posts[i].poll else {
+            return;
+        };
+        if option >= poll.options.len() {
+            return;
+        }
+        self.status = Some(if poll.closed {
+            "This poll is closed"
+        } else if poll.choice.is_some() {
+            "You already voted"
+        } else {
+            poll.options[option].votes += 1;
+            poll.choice = Some(option);
+            "Vote recorded"
+        });
+    }
+
     /// The open post's comments matching the find, in pre-order. None with
     /// no find, or with blank text.
     pub(crate) fn find_matches(&self) -> Vec<CommentPath> {
@@ -1391,6 +1423,7 @@ impl App {
                 Some(Target::Reply(path)) => self.click_reply(path, scroll),
                 Some(Target::Edit(path)) => self.click_edit(path, scroll),
                 Some(Target::Delete(path)) => self.click_delete(path),
+                Some(Target::PollOption(post, option)) => self.click_poll(post, option),
                 _ => {}
             },
             (Mode::Profile, Some(delta)) => self.move_profile(delta),
@@ -1481,6 +1514,18 @@ impl App {
     fn click_delete(&mut self, path: CommentPath) {
         if self.click_focus(path.clone(), true) {
             self.deleting = Some(path);
+        }
+    }
+
+    /// Votes for the poll option whose row was clicked, like its digit. A
+    /// region left from an earlier frame does nothing: one from another
+    /// post, or from a poll that no longer takes your vote (its rows are
+    /// results now, and not clickable).
+    fn click_poll(&mut self, post: usize, option: usize) {
+        let votable = self.shown_index() == Some(post)
+            && self.posts[post].poll.as_ref().is_some_and(|p| p.votable());
+        if votable {
+            self.vote_poll(option);
         }
     }
 
@@ -2300,6 +2345,11 @@ impl App {
                 self.open_find(scroll);
                 return;
             }
+            // The digit `k` votes for option `k` of the post's poll.
+            KeyCode::Char(digit @ '1'..='9') => {
+                self.vote_poll(usize::from(digit as u8 - b'1'));
+                scroll
+            }
             KeyCode::Char('u') => {
                 let Some(post) = self.shown_post() else {
                     return;
@@ -2321,6 +2371,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::Poll;
 
     fn press(app: &mut App, code: KeyCode) {
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -7660,5 +7711,399 @@ mod tests {
         press_str(&mut app, "eDy");
         assert_eq!(full(&app), before, "help");
         assert!(app.help.is_some());
+    }
+
+    // Polls, on the seed: the microservices post (open, 412/87/233), the
+    // Sydney post (open, four options with no votes) and open enrollment
+    // (closed, 1180/655), plus the posts with no poll.
+
+    const MICRO: &str = "Unpopular opinion: most of our microservices should be one service";
+    const SYDNEY: &str = "To everyone scheduling 8am Pacific meetings: some of us are in Sydney";
+    const ENROLL: &str = "Open enrollment starts next week — here's what's new";
+    const NO_POLL: &str = "We deleted 40k lines of dead code and the build got 30% faster";
+
+    fn index_of(app: &App, title: &str) -> usize {
+        app.posts.iter().position(|p| p.title == title).unwrap()
+    }
+
+    fn poll_of<'a>(app: &'a App, title: &str) -> &'a Poll {
+        app.posts[index_of(app, title)].poll.as_ref().unwrap()
+    }
+
+    fn votes(app: &App, title: &str) -> Vec<u32> {
+        poll_of(app, title)
+            .options
+            .iter()
+            .map(|o| o.votes)
+            .collect()
+    }
+
+    /// The seed on All, with the post titled `title` selected and opened.
+    fn open_titled(title: &str) -> App {
+        let mut app = App::new();
+        go_to(&mut app, Feed::All);
+        let i = index_of(&app, title);
+        app.selected = app.view.iter().position(|&v| v == i).unwrap();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert_eq!(app.shown_index(), Some(i));
+        app
+    }
+
+    #[test]
+    fn the_seed_has_exactly_three_polls_and_no_choice() {
+        let app = App::new();
+        type Seeded<'a> = (&'a str, bool, Vec<(&'static str, u32)>);
+        let polls: Vec<Seeded> = app
+            .posts
+            .iter()
+            .filter_map(|post| {
+                let poll = post.poll.as_ref()?;
+                assert_eq!(poll.choice, None, "{}", post.title);
+                let options = poll.options.iter().map(|o| (o.label, o.votes)).collect();
+                Some((&*post.title, poll.closed, options))
+            })
+            .collect();
+        assert_eq!(
+            polls,
+            [
+                (
+                    MICRO,
+                    false,
+                    vec![
+                        ("Merge them into one service", 412),
+                        ("Keep the 14 services", 87),
+                        ("Depends on the team", 233),
+                    ]
+                ),
+                (
+                    SYDNEY,
+                    false,
+                    vec![
+                        ("Rotate meeting times", 0),
+                        ("Record every meeting", 0),
+                        ("Go async by default", 0),
+                        ("Keep 8am Pacific", 0),
+                    ]
+                ),
+                (
+                    ENROLL,
+                    true,
+                    vec![("Yes, I've picked my plan", 1180), ("Not yet", 655)]
+                ),
+            ]
+        );
+        assert_eq!(Post::yours(0, "t".into(), String::new()).poll, None);
+    }
+
+    #[test]
+    fn a_digit_votes_once_and_changes_nothing_else() {
+        let mut app = open_titled(MICRO);
+        let i = index_of(&app, MICRO);
+        let (view, selected, feed, sort) = (app.view.clone(), app.selected, app.feed, app.sort);
+        let (score, vote) = (app.posts[i].score, app.posts[i].vote);
+        assert!(app.posts[i].read, "opening marked it read");
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.status, Some("Vote recorded"));
+        assert_eq!(votes(&app, MICRO), [412, 88, 233]);
+        assert_eq!(poll_of(&app, MICRO).choice, Some(1));
+        assert!(!poll_of(&app, MICRO).votable(), "the results show now");
+        assert_eq!((app.posts[i].score, app.posts[i].vote), (score, vote));
+        assert!(app.posts[i].read);
+        assert_eq!((app.view.clone(), app.selected), (view.clone(), selected));
+        assert_eq!(
+            (app.feed, app.sort, app.mode),
+            (feed, sort, Mode::Post { scroll: 0 })
+        );
+
+        // Once voted, no digit changes anything.
+        for digit in ['1', '2', '3'] {
+            press(&mut app, KeyCode::Char(digit));
+            assert_eq!(app.status, Some("You already voted"));
+            assert_eq!(votes(&app, MICRO), [412, 88, 233]);
+            assert_eq!(poll_of(&app, MICRO).choice, Some(1));
+        }
+        // `m` marking it unread, then a digit, leaves it unread.
+        press(&mut app, KeyCode::Char('m'));
+        press(&mut app, KeyCode::Char('1'));
+        assert!(!app.posts[i].read);
+        // Going back, the feed is as it was.
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(
+            (app.view.clone(), app.selected, app.mode),
+            (view, selected, Mode::Feed)
+        );
+    }
+
+    #[test]
+    fn a_digit_votes_with_a_comment_focused_and_with_a_find_active() {
+        let mut app = open_titled(MICRO);
+        press(&mut app, KeyCode::Char('n'));
+        let focus = app.thread.focus.clone();
+        assert!(focus.is_some());
+        let comment_votes = format!("{:?}", app.posts[index_of(&app, MICRO)].comments);
+        press(&mut app, KeyCode::Char('1'));
+        assert_eq!(app.status, Some("Vote recorded"));
+        assert_eq!(votes(&app, MICRO), [413, 87, 233]);
+        assert_eq!(app.thread.focus, focus, "the focus stays");
+        assert_eq!(
+            format!("{:?}", app.posts[index_of(&app, MICRO)].comments),
+            comment_votes,
+            "no comment voted on"
+        );
+
+        let mut app = open_titled(SYDNEY);
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "rotate");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.find.is_some(), "a find is active");
+        press(&mut app, KeyCode::Char('4'));
+        assert_eq!(app.status, Some("Vote recorded"));
+        assert_eq!(votes(&app, SYDNEY), [0, 0, 0, 1]);
+        assert_eq!(poll_of(&app, SYDNEY).choice, Some(3));
+        assert!(app.find.is_some(), "the find stays");
+    }
+
+    #[test]
+    fn a_closed_poll_takes_no_vote() {
+        let mut app = open_titled(ENROLL);
+        let before = app.posts.clone();
+        for digit in ['1', '2'] {
+            press(&mut app, KeyCode::Char(digit));
+            assert_eq!(app.status, Some("This poll is closed"));
+        }
+        assert_eq!(format!("{:?}", app.posts), format!("{before:?}"));
+        assert_eq!(poll_of(&app, ENROLL).choice, None);
+    }
+
+    #[test]
+    fn a_digit_with_no_such_option_or_no_poll_does_nothing() {
+        let mut app = open_titled(SYDNEY);
+        let before = format!("{:?}", app.posts);
+        for digit in ['0', '5', '6', '9'] {
+            press(&mut app, KeyCode::Char(digit));
+            assert_eq!(app.status, None, "{digit}");
+            assert_eq!(format!("{:?}", app.posts), before, "{digit}");
+            assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        }
+        press(&mut app, KeyCode::Char('4'));
+        assert_eq!(app.status, Some("Vote recorded"), "4 is an option");
+
+        let mut app = open_titled(NO_POLL);
+        let before = format!("{:?}", app.posts);
+        for digit in '0'..='9' {
+            press(&mut app, KeyCode::Char(digit));
+            assert_eq!(app.status, None, "{digit}");
+            assert_eq!(format!("{:?}", app.posts), before, "{digit}");
+            assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        }
+    }
+
+    #[test]
+    fn digits_in_every_other_mode_do_what_they_did() {
+        let polls = |app: &App| {
+            app.posts
+                .iter()
+                .map(|post| post.poll.clone())
+                .collect::<Vec<_>>()
+        };
+        let seed = polls(&App::new());
+
+        // The feed: the digits sort, with a poll post selected.
+        let mut app = App::new();
+        go_to(&mut app, Feed::All);
+        app.selected = app
+            .view
+            .iter()
+            .position(|&v| v == index_of(&app, MICRO))
+            .unwrap();
+        for (digit, sort) in [
+            ('2', Sort::New),
+            ('3', Sort::Top),
+            ('4', Sort::Rising),
+            ('1', Sort::Hot),
+        ] {
+            press(&mut app, KeyCode::Char(digit));
+            assert_eq!((app.sort, app.mode), (sort, Mode::Feed));
+        }
+        assert_eq!(polls(&app), seed);
+
+        // A profile whose selected post has a poll: nothing.
+        let mut app = App::new();
+        go_to(&mut app, Feed::All);
+        app.selected = app
+            .view
+            .iter()
+            .position(|&v| v == index_of(&app, MICRO))
+            .unwrap();
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(app.profile.as_ref().unwrap().author, "grumpy_staff_eng");
+        let profile = app.profile.clone();
+        for digit in '0'..='9' {
+            press(&mut app, KeyCode::Char(digit));
+        }
+        assert_eq!(
+            (app.mode, &app.profile, app.status),
+            (Mode::Profile, &profile, None)
+        );
+        assert_eq!(polls(&app), seed);
+
+        // Search mode types them.
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "12");
+        assert_eq!((app.mode, app.query.as_str()), (Mode::Search, "12"));
+        assert_eq!(polls(&app), seed);
+
+        // The composer, the find bar and the form type them.
+        let mut app = open_titled(MICRO);
+        press(&mut app, KeyCode::Char('r'));
+        press_str(&mut app, "123");
+        assert_eq!(app.draft, "123");
+        assert!(matches!(app.mode, Mode::Compose { .. }));
+        assert_eq!(polls(&app), seed);
+
+        let mut app = open_titled(MICRO);
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "12");
+        assert_eq!(app.find.as_ref().unwrap().text, "12");
+        assert!(matches!(app.mode, Mode::Find { .. }));
+        assert_eq!(polls(&app), seed);
+
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('C'));
+        press_str(&mut app, "12");
+        assert_eq!((app.mode, app.form.title.as_str()), (Mode::Create, "12"));
+        assert_eq!(polls(&app), seed);
+
+        // The help swallows them, over the post view.
+        let mut app = open_titled(MICRO);
+        press(&mut app, KeyCode::Char('?'));
+        press_str(&mut app, "123");
+        assert!(app.help.is_some());
+        assert_eq!((app.status, app.mode), (None, Mode::Post { scroll: 0 }));
+        assert_eq!(polls(&app), seed);
+
+        // While `D` asks, a digit just cancels.
+        let mut app = open_titled(MICRO);
+        post_comment(&mut app, "mine");
+        press(&mut app, KeyCode::Char('D'));
+        assert!(app.deleting.is_some());
+        press(&mut app, KeyCode::Char('1'));
+        assert_eq!((app.deleting.clone(), app.status), (None, None));
+        assert_eq!(app.posts[index_of(&app, MICRO)].comments[0].body, "mine");
+        assert_eq!(polls(&app), seed);
+        press(&mut app, KeyCode::Char('1'));
+        assert_eq!(app.status, Some("Vote recorded"), "the next one votes");
+    }
+
+    #[test]
+    fn a_click_on_an_option_votes_like_its_digit_and_stale_ones_do_nothing() {
+        let mut app = open_titled(MICRO);
+        let i = index_of(&app, MICRO);
+        // Another post's region does nothing.
+        let sydney = index_of(&app, SYDNEY);
+        click_target(&mut app, Target::PollOption(sydney, 0));
+        assert_eq!((app.status, poll_of(&app, MICRO).choice), (None, None));
+        assert_eq!(votes(&app, SYDNEY), [0, 0, 0, 0]);
+        click_target(&mut app, Target::PollOption(i, 2));
+        assert_eq!(app.status, Some("Vote recorded"));
+        assert_eq!(votes(&app, MICRO), [412, 87, 234]);
+        assert_eq!(poll_of(&app, MICRO).choice, Some(2));
+        // A region from before the vote: the rows are results now.
+        click_target(&mut app, Target::PollOption(i, 0));
+        assert_eq!((app.status, poll_of(&app, MICRO).choice), (None, Some(2)));
+        assert_eq!(votes(&app, MICRO), [412, 87, 234]);
+
+        // A closed poll's rows aren't clickable either.
+        let mut app = open_titled(ENROLL);
+        let enroll = index_of(&app, ENROLL);
+        click_target(&mut app, Target::PollOption(enroll, 0));
+        assert_eq!((app.status, poll_of(&app, ENROLL).choice), (None, None));
+
+        // Only in the post view: not in the feed or a profile.
+        let mut app = App::new();
+        let micro = index_of(&app, MICRO);
+        click_target(&mut app, Target::PollOption(micro, 0));
+        assert_eq!((app.mode, poll_of(&app, MICRO).choice), (Mode::Feed, None));
+        go_to(&mut app, Feed::All);
+        app.selected = app.view.iter().position(|&v| v == micro).unwrap();
+        press(&mut app, KeyCode::Char('u'));
+        click_target(&mut app, Target::PollOption(micro, 0));
+        assert_eq!(
+            (app.mode, poll_of(&app, MICRO).choice),
+            (Mode::Profile, None)
+        );
+    }
+
+    #[test]
+    fn is_poll_matches_posts_with_a_poll_open_or_closed() {
+        let titles = |query: &str| {
+            let mut app = App::new();
+            go_to(&mut app, Feed::All);
+            press(&mut app, KeyCode::Char('/'));
+            press_str(&mut app, query);
+            let mut titles: Vec<String> = app
+                .view
+                .iter()
+                .map(|&i| app.posts[i].title.to_string())
+                .collect();
+            titles.sort();
+            titles
+        };
+        let mut polls = vec![MICRO.to_owned(), SYDNEY.to_owned(), ENROLL.to_owned()];
+        polls.sort();
+        for query in ["is:poll", "IS:Poll", "is:POLL", "is:\"poll\"", "Is:\"pOll"] {
+            assert_eq!(titles(query), polls, "{query}");
+        }
+        for query in ["is:pol", "is:polls", "is:\" poll\"", "\"is:poll\""] {
+            assert_eq!(titles(query), Vec::<String>::new(), "{query}");
+        }
+        assert_eq!(Query::parse("is:poll").states, ["poll"]);
+        assert!(
+            Query::parse("is:poll")
+                .highlights("poll")
+                .iter()
+                .all(|&h| !h)
+        );
+
+        // ORed with `is:read`: the read post with no poll joins them.
+        let mut app = App::new();
+        go_to(&mut app, Feed::All);
+        let read = index_of(&app, NO_POLL);
+        app.posts[read].read = true;
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "is:read is:poll");
+        let mut found: Vec<&str> = app.view.iter().map(|&i| &*app.posts[i].title).collect();
+        found.sort();
+        let mut want = vec![MICRO, SYDNEY, ENROLL, NO_POLL];
+        want.sort();
+        assert_eq!(found, want);
+
+        // ANDed with the other kinds.
+        assert_eq!(titles("is:poll w/eng"), [MICRO]);
+        assert_eq!(titles("w/remote IS:POLL"), [SYDNEY]);
+        assert_eq!(titles("is:poll u/benefits"), [ENROLL]);
+        assert_eq!(titles("is:poll sydney"), [SYDNEY]);
+        assert_eq!(titles("is:poll w/food"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn poll_labels_are_not_searched_or_found() {
+        let mut app = App::new();
+        go_to(&mut app, Feed::All);
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "\"merge them into one service\"");
+        assert!(app.view.is_empty(), "free text skips the labels");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "\"keep 8am pacific\"");
+        assert!(app.view.is_empty());
+
+        let mut app = open_titled(MICRO);
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "merge them");
+        assert_eq!(app.match_number(), (0, 0), "find skips them too");
+        assert_eq!(app.thread.focus, None);
     }
 }

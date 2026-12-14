@@ -83,6 +83,74 @@ pub(crate) struct Post {
     /// Written by you this session (see `Post::yours`). Never saved, and
     /// never part of a state-file key, nor is anything under it.
     pub mine: bool,
+    /// A poll under the body, on three seed posts. None on every other
+    /// post, yours included.
+    pub poll: Option<Poll>,
+}
+
+/// One option of a poll: its label and how many votes it has. The seed's
+/// counts never include you; your vote adds 1 to the option you pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PollOption {
+    pub label: &'static str,
+    pub votes: u32,
+}
+
+/// A post's poll, like Reddit's: a few options, results hidden until you
+/// vote, one vote each, never changed. A closed poll shows its results to
+/// everyone and takes no votes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Poll {
+    /// In the order they are listed; the digit `k` votes for option `k`.
+    pub options: Vec<PollOption>,
+    pub closed: bool,
+    /// The option you voted for, by index into `options`. None until you
+    /// vote, and in the seed.
+    pub choice: Option<usize>,
+}
+
+impl Poll {
+    /// An open poll nobody voted on yet, with these labels and seed counts.
+    pub(crate) fn new(options: &[(&'static str, u32)]) -> Poll {
+        Poll {
+            options: options
+                .iter()
+                .map(|&(label, votes)| PollOption { label, votes })
+                .collect(),
+            closed: false,
+            choice: None,
+        }
+    }
+
+    /// The same poll, closed.
+    pub(crate) fn closed(self) -> Poll {
+        Poll {
+            closed: true,
+            ..self
+        }
+    }
+
+    /// The sum of every option's votes.
+    pub(crate) fn total(&self) -> u32 {
+        self.options.iter().map(|option| option.votes).sum()
+    }
+
+    /// Open, and you haven't voted: the digits and the option rows vote,
+    /// and the results stay hidden.
+    pub(crate) fn votable(&self) -> bool {
+        !self.closed && self.choice.is_none()
+    }
+
+    /// `votes` as a share of `total`, in whole percent rounded half up:
+    /// `(100 × votes + total / 2) / total`, and 0 when `total` is 0. The
+    /// options' percentages aren't adjusted to add up to 100.
+    pub(crate) fn percent(votes: u32, total: u32) -> u32 {
+        if total == 0 {
+            return 0;
+        }
+        let (votes, total) = (u64::from(votes), u64::from(total));
+        ((100 * votes + total / 2) / total) as u32
+    }
 }
 
 impl Post {
@@ -105,6 +173,7 @@ impl Post {
             hidden: false,
             read: true,
             mine: true,
+            poll: None,
         }
     }
 }
@@ -558,6 +627,11 @@ pub(crate) fn posts() -> Vec<Post> {
                     "Rent is high in those neighborhoods.",
                 )]),
             ],
+            poll: Some(Poll::new(&[
+                ("Merge them into one service", 412),
+                ("Keep the 14 services", 87),
+                ("Depends on the team", 233),
+            ])),
             ..Default::default()
         },
         Post {
@@ -806,6 +880,12 @@ pub(crate) fn posts() -> Vec<Post> {
                 0,
                 "Recurring meetings should rotate time zones. Fight me.",
             )],
+            poll: Some(Poll::new(&[
+                ("Rotate meeting times", 0),
+                ("Record every meeting", 0),
+                ("Go async by default", 0),
+                ("Keep 8am Pacific", 0),
+            ])),
             ..Default::default()
         },
         Post {
@@ -826,6 +906,9 @@ pub(crate) fn posts() -> Vec<Post> {
                 58,
                 "The wellness stipend increase is very welcome.",
             )],
+            poll: Some(
+                Poll::new(&[("Yes, I've picked my plan", 1_180), ("Not yet", 655)]).closed(),
+            ),
             ..Default::default()
         },
         Post {

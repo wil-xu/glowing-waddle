@@ -1,5 +1,5 @@
-//! Votes, saves, hidden posts, read posts and group membership, kept between runs in a
-//! small text file (see Persistence in PLAN.md).
+//! Votes, saves, hidden posts, read posts, poll votes and group membership, kept between
+//! runs in a small text file (see Persistence in PLAN.md).
 
 use std::collections::HashMap;
 use std::env;
@@ -29,9 +29,14 @@ const VERSION: &str = "workit-state 1";
 /// records it doesn't know, and one from before reading accepts it.
 const VERSION_HIDDEN: &str = "workit-state 2";
 
-/// The version line of a file with at least one `read` record. A build from
-/// before reading refuses it instead of dropping the `read` records.
+/// The version line of a file with at least one `read` record and no `poll`
+/// record. A build from before reading refuses it instead of dropping the
+/// `read` records, and one from before polls accepts it.
 const VERSION_READ: &str = "workit-state 3";
+
+/// The version line of a file with at least one `poll` record. A build from
+/// before polls refuses it instead of dropping the `poll` records.
+const VERSION_POLL: &str = "workit-state 4";
 
 /// The largest state file loaded. Far above anything the seed can produce:
 /// every item in it changed is a few dozen KiB.
@@ -39,6 +44,10 @@ const MAX_BYTES: u64 = 1 << 20;
 
 /// Fields in a post's key: its group's name, its author and its title.
 const POST_KEY_LEN: usize = 3;
+
+/// Fields in a `poll` record after its kind: the post's key, then the label
+/// of the option you voted for.
+const POLL_LEN: usize = POST_KEY_LEN + 1;
 
 /// Where the state file lives: `$WORKIT_STATE` if non-empty, else
 /// `$XDG_STATE_HOME/workit/state` if that is absolute, else
@@ -182,46 +191,60 @@ fn push_record<'a>(out: &mut String, fields: impl IntoIterator<Item = &'a str>) 
 
 /// The state file for `app`: the version line, then one record for each
 /// group whose `joined` differs from `seed_joined`, each saved post, each
-/// hidden post, each read post, and each post or comment with a vote, in
-/// seed order. The version is `VERSION_READ` when a `read` record is written,
-/// else `VERSION_HIDDEN` when a `hidden` record is, and `VERSION` otherwise:
-/// the oldest version that knows every record written.
+/// hidden post, each read post, each post whose poll you voted on, and each
+/// post or comment with a vote, in seed order. The version is
+/// `VERSION_POLL` when a `poll` record is written, else `VERSION_READ` when
+/// a `read` record is, else `VERSION_HIDDEN` when a `hidden` record is, and
+/// `VERSION` otherwise: the oldest version that knows every record written.
 fn encode(app: &App, seed_joined: &[bool]) -> String {
     let items = items(app);
     let owners = owners(&items);
     let mut out = String::new();
     let mut any_hidden = false;
     let mut any_read = false;
+    let mut any_poll = false;
     for (key, item) in &items {
         if owners[key.as_slice()] != item {
             continue;
         }
-        let mut record = |kind: &'static str, value: Option<&'static str>| {
+        // The kind, an optional value, the key, and an optional last field
+        // (a `poll` record's label).
+        let mut record = |kind: &'static str, value: Option<&'static str>, last: Option<&str>| {
             push_record(
                 &mut out,
-                [kind].into_iter().chain(value).chain(key.iter().copied()),
+                [kind]
+                    .into_iter()
+                    .chain(value)
+                    .chain(key.iter().copied())
+                    .chain(last),
             );
         };
         let vote = match item {
             Item::Group(g) => {
                 let joined = app.groups[*g].joined;
                 if seed_joined.get(*g) != Some(&joined) {
-                    record("group", Some(if joined { "joined" } else { "left" }));
+                    record("group", Some(if joined { "joined" } else { "left" }), None);
                 }
                 continue;
             }
             Item::Post(i) => {
                 let post = &app.posts[*i];
                 if post.saved {
-                    record("saved", None);
+                    record("saved", None, None);
                 }
                 if post.hidden {
-                    record("hidden", None);
+                    record("hidden", None, None);
                     any_hidden = true;
                 }
                 if post.read {
-                    record("read", None);
+                    record("read", None, None);
                     any_read = true;
+                }
+                if let Some(poll) = &post.poll
+                    && let Some(option) = poll.choice.and_then(|n| poll.options.get(n))
+                {
+                    record("poll", None, Some(option.label));
+                    any_poll = true;
                 }
                 post.vote
             }
@@ -234,12 +257,14 @@ fn encode(app: &App, seed_joined: &[bool]) -> String {
             }
         };
         match vote {
-            Vote::Up => record("vote", Some("up")),
-            Vote::Down => record("vote", Some("down")),
+            Vote::Up => record("vote", Some("up"), None),
+            Vote::Down => record("vote", Some("down"), None),
             Vote::None => {}
         }
     }
-    let version = if any_read {
+    let version = if any_poll {
+        VERSION_POLL
+    } else if any_read {
         VERSION_READ
     } else if any_hidden {
         VERSION_HIDDEN
@@ -255,23 +280,28 @@ enum Record {
     Saved(Vec<String>),
     Hidden(Vec<String>),
     Read(Vec<String>),
+    /// A post's key and the label of the option you voted for.
+    Poll(Vec<String>, String),
     Vote(Vote, Vec<String>),
 }
 
 /// The record kinds a file's version line allows beyond version 1's.
 #[derive(Debug, Clone, Copy)]
 struct Known {
-    /// `hidden`, in `VERSION_HIDDEN` and `VERSION_READ` files.
+    /// `hidden`, in `VERSION_HIDDEN`, `VERSION_READ` and `VERSION_POLL`
+    /// files.
     hidden: bool,
-    /// `read`, in `VERSION_READ` files only.
+    /// `read`, in `VERSION_READ` and `VERSION_POLL` files.
     read: bool,
+    /// `poll`, in `VERSION_POLL` files only.
+    poll: bool,
 }
 
 impl Record {
     /// `None` for a malformed line: a bad escape, an unknown kind or value,
     /// or the wrong number of fields. `known` says which kinds this file's
-    /// version allows: a `hidden` or `read` line in a version that doesn't
-    /// know it is malformed.
+    /// version allows: a `hidden`, `read` or `poll` line in a version that
+    /// doesn't know it is malformed.
     fn parse(line: &str, known: Known) -> Option<Record> {
         let fields: Vec<String> = line.split('\t').map(unescape).collect::<Option<_>>()?;
         let (kind, rest) = fields.split_first()?;
@@ -291,6 +321,9 @@ impl Record {
             ("read", key) if known.read && key.len() == POST_KEY_LEN => {
                 Some(Record::Read(key.to_vec()))
             }
+            ("poll", [key @ .., label]) if known.poll && key.len() + 1 == POLL_LEN => {
+                Some(Record::Poll(key.to_vec(), label.clone()))
+            }
             ("vote", [value, key @ ..])
                 if key.len() >= POST_KEY_LEN && (key.len() - POST_KEY_LEN).is_multiple_of(2) =>
             {
@@ -306,8 +339,9 @@ impl Record {
     }
 
     /// What the record asks of the item its key names, or `None` when the
-    /// key names nothing in the current data.
-    fn resolve(self, owners: &HashMap<&[&str], &Item>) -> Option<Change> {
+    /// key names nothing in the current data. A `poll` record also names
+    /// nothing when its post has no poll or no option with its label.
+    fn resolve(self, owners: &HashMap<&[&str], &Item>, app: &App) -> Option<Change> {
         let owner = |key: &[String]| {
             let key: Vec<&str> = key.iter().map(String::as_str).collect();
             owners.get(key.as_slice()).copied()
@@ -329,6 +363,14 @@ impl Record {
                 Item::Post(i) => Some(Change::Read(*i)),
                 _ => None,
             },
+            Record::Poll(key, label) => match owner(&key)? {
+                Item::Post(i) => {
+                    let poll = app.posts[*i].poll.as_ref()?;
+                    let option = poll.options.iter().position(|o| o.label == label)?;
+                    Some(Change::PollVote(*i, option))
+                }
+                _ => None,
+            },
             Record::Vote(vote, key) => match owner(&key)? {
                 Item::Post(i) => Some(Change::PostVote(*i, vote)),
                 Item::Comment(i, path) => Some(Change::CommentVote(*i, path.clone(), vote)),
@@ -343,6 +385,8 @@ enum Change {
     Save(usize),
     Hide(usize),
     Read(usize),
+    /// Your vote in a post's poll: the post and the option.
+    PollVote(usize, usize),
     PostVote(usize, Vote),
     CommentVote(usize, CommentPath, Vote),
 }
@@ -355,8 +399,8 @@ fn set_vote(current: &mut Vote, score: &mut i32, vote: Vote) {
     }
 }
 
-/// The file's first line isn't `VERSION`, `VERSION_HIDDEN` or `VERSION_READ`:
-/// it is empty, garbage, binary, or from a newer version.
+/// The file's first line isn't `VERSION`, `VERSION_HIDDEN`, `VERSION_READ` or
+/// `VERSION_POLL`: it is empty, garbage, binary, or from a newer version.
 #[derive(Debug, PartialEq, Eq)]
 struct Unrecognized;
 
@@ -370,14 +414,22 @@ fn apply(app: &mut App, bytes: &[u8]) -> Result<usize, Unrecognized> {
         Some(line) if line == VERSION.as_bytes() => Known {
             hidden: false,
             read: false,
+            poll: false,
         },
         Some(line) if line == VERSION_HIDDEN.as_bytes() => Known {
             hidden: true,
             read: false,
+            poll: false,
         },
         Some(line) if line == VERSION_READ.as_bytes() => Known {
             hidden: true,
             read: true,
+            poll: false,
+        },
+        Some(line) if line == VERSION_POLL.as_bytes() => Known {
+            hidden: true,
+            read: true,
+            poll: true,
         },
         _ => return Err(Unrecognized),
     };
@@ -394,7 +446,7 @@ fn apply(app: &mut App, bytes: &[u8]) -> Result<usize, Unrecognized> {
                 if record.is_none() {
                     skipped += 1;
                 }
-                record?.resolve(&owners)
+                record?.resolve(&owners, app)
             })
             .collect()
     };
@@ -404,6 +456,17 @@ fn apply(app: &mut App, bytes: &[u8]) -> Result<usize, Unrecognized> {
             Change::Save(i) => app.posts[i].saved = true,
             Change::Hide(i) => app.posts[i].hidden = true,
             Change::Read(i) => app.posts[i].read = true,
+            // The vote was cast while the poll was open, so it counts even
+            // if it has closed since. Only the first one for a post counts:
+            // a repeated or second record never adds another vote.
+            Change::PollVote(i, option) => {
+                if let Some(poll) = &mut app.posts[i].poll
+                    && poll.choice.is_none()
+                {
+                    poll.options[option].votes += 1;
+                    poll.choice = Some(option);
+                }
+            }
             Change::PostVote(i, vote) => {
                 let post = &mut app.posts[i];
                 set_vote(&mut post.vote, &mut post.score, vote);
@@ -523,9 +586,9 @@ impl Store {
                 Err(Unrecognized) => {
                     store.writable = false;
                     Some(format!(
-                        "{shown} doesn't start with \"{VERSION}\", \"{VERSION_HIDDEN}\" or \
-                         \"{VERSION_READ}\", so it wasn't loaded and was left unchanged. This run's \
-                         changes weren't saved."
+                        "{shown} doesn't start with \"{VERSION}\", \"{VERSION_HIDDEN}\", \
+                         \"{VERSION_READ}\" or \"{VERSION_POLL}\", so it wasn't loaded and was left \
+                         unchanged. This run's changes weren't saved."
                     ))
                 }
             },
@@ -560,6 +623,7 @@ mod tests {
     use crate::app::Feed;
     use crate::data;
     use crate::data::Group;
+    use crate::data::Poll;
     use crate::data::Post;
     use crate::data::c;
 
@@ -1044,7 +1108,8 @@ mod tests {
         for contents in [
             &b""[..],
             b"\n",
-            b"workit-state 4\nvote\tup\tEngineering\tdana\tdead code\n",
+            b"workit-state 5\nvote\tup\tEngineering\tdana\tdead code\n",
+            b"workit-state 4 \nvote\tup\tEngineering\tdana\tdead code\n",
             b"workit-state 3 \nvote\tup\tEngineering\tdana\tdead code\n",
             b"workit-state 2 \nvote\tup\tEngineering\tdana\tdead code\n",
             b"workit-state 1 \nvote\tup\tEngineering\tdana\tdead code\n",
@@ -1432,9 +1497,9 @@ mod tests {
 
     #[test]
     fn a_future_version_with_hidden_records_is_left_alone() {
-        let dir = TempDir::new("version-4");
+        let dir = TempDir::new("version-5");
         let path = dir.0.join("state");
-        let contents = "workit-state 4\n\
+        let contents = "workit-state 5\n\
             hidden\tFood\tchef\tpizza\n\
             read\tFood\tchef\tpizza\n\
             saved\tFood\tchef\tpizza\n";
@@ -1443,7 +1508,9 @@ mod tests {
         let (store, message) = Store::load(path.clone(), &mut app);
         let message = message.unwrap();
         assert!(message.contains("left unchanged"), "{message}");
-        assert!(message.contains("\"workit-state 1\", \"workit-state 2\" or \"workit-state 3\""));
+        assert!(message.contains(
+            "\"workit-state 1\", \"workit-state 2\", \"workit-state 3\" or \"workit-state 4\""
+        ));
         let pizza = find(&app, "pizza");
         assert_eq!(
             (pizza.saved, pizza.hidden, pizza.read),
@@ -2139,5 +2206,267 @@ mod tests {
         let app = run(&with, seed(), |_| {});
         assert_eq!((app.mode, &app.profile), (crate::app::Mode::Feed, &None));
         assert_eq!(fs::read_to_string(&with).unwrap(), saved);
+    }
+
+    /// `seed` with polls: "dead code" open (`yes` 3, `no` 1) and "pizza"
+    /// closed (`thin` 5, `deep` 5). "biscuit" has none.
+    fn poll_seed() -> App {
+        let mut app = seed();
+        for post in &mut app.posts {
+            post.poll = match &*post.title {
+                "dead code" => Some(Poll::new(&[("yes", 3), ("no", 1)])),
+                "pizza" => Some(Poll::new(&[("thin", 5), ("deep", 5)]).closed()),
+                _ => None,
+            };
+        }
+        app
+    }
+
+    fn poll<'a>(app: &'a App, title: &str) -> &'a Poll {
+        find(app, title).poll.as_ref().unwrap()
+    }
+
+    fn poll_votes(app: &App, title: &str) -> (Vec<u32>, Option<usize>) {
+        let poll = poll(app, title);
+        (poll.options.iter().map(|o| o.votes).collect(), poll.choice)
+    }
+
+    const POLL_VOTED: &str = "workit-state 4\n\
+        read\tEngineering\tdana\tdead code\n\
+        poll\tEngineering\tdana\tdead code\tno\n";
+
+    #[test]
+    fn a_poll_vote_round_trips_with_version_4() {
+        let dir = TempDir::new("poll-round-trip");
+        let path = dir.0.join("state");
+        let app = run(&path, poll_seed(), |app| {
+            assert_eq!(titles(app), ["dead code", "pizza"]);
+            press(app, "\n2");
+            assert_eq!(app.status, Some("Vote recorded"));
+            press(app, "q");
+        });
+        assert_eq!(poll_votes(&app, "dead code"), (vec![3, 2], Some(1)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), POLL_VOTED);
+
+        let app = run(&path, poll_seed(), |app| {
+            assert_eq!(
+                poll_votes(app, "dead code"),
+                (vec![3, 2], Some(1)),
+                "restored once"
+            );
+            assert!(!poll(app, "dead code").votable());
+            assert_eq!(find(app, "dead code").score, 100, "the post's score alone");
+            press(app, "\n1");
+            assert_eq!(app.status, Some("You already voted"));
+            press(app, "q");
+        });
+        assert_eq!(poll_votes(&app, "dead code"), (vec![3, 2], Some(1)));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            POLL_VOTED,
+            "written back the same"
+        );
+
+        // The real seed writes the option's label after the post's key.
+        let mut app = App::new();
+        press(&mut app, "]]");
+        assert_eq!(app.feed, Feed::All);
+        let i = app
+            .posts
+            .iter()
+            .position(|p| p.title.starts_with("To everyone scheduling"))
+            .unwrap();
+        app.selected = app.view.iter().position(|&v| v == i).unwrap();
+        press(&mut app, "\n3q");
+        let text = encode(&app, &seed_joined(&App::new()));
+        assert!(text.starts_with("workit-state 4\n"), "{text}");
+        assert!(text.contains(
+            "\npoll\tRemoteWork\ttime_zone_tom\tTo everyone scheduling 8am Pacific meetings: \
+             some of us are in Sydney\tGo async by default\n"
+        ));
+    }
+
+    #[test]
+    fn a_posts_records_come_saved_hidden_read_poll_then_votes() {
+        let dir = TempDir::new("poll-order");
+        let path = dir.0.join("state");
+        let expected = "workit-state 4\n\
+            saved\tEngineering\tdana\tdead code\n\
+            hidden\tEngineering\tdana\tdead code\n\
+            read\tEngineering\tdana\tdead code\n\
+            poll\tEngineering\tdana\tdead code\tyes\n\
+            vote\tup\tEngineering\tdana\tdead code\n\
+            vote\tup\tEngineering\tdana\tdead code\tmarco\tcongrats\n\
+            vote\tdown\tFood\tchef\tpizza\n";
+        run(&path, poll_seed(), |app| {
+            press(app, "sa\nna");
+            esc(app);
+            press(app, "1qhz");
+            assert_eq!(titles(app), ["pizza"], "hiding took its card out");
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        run(&path, poll_seed(), |app| {
+            let dead = find(app, "dead code");
+            assert!(dead.saved && dead.hidden && dead.read);
+            assert_eq!((dead.score, dead.vote), (101, Vote::Up));
+            assert_eq!(poll_votes(app, "dead code"), (vec![4, 1], Some(0)));
+            assert_eq!(titles(app), ["pizza"], "only in Hidden");
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn without_a_poll_record_the_version_is_3_2_or_1_as_before() {
+        // No poll vote: byte for byte what the same changes save without polls.
+        let mut app = poll_seed();
+        change_everything(&mut app);
+        assert_eq!(encode(&app, &seed_joined(&poll_seed())), CHANGED_READ);
+
+        let dir = TempDir::new("poll-versions");
+        let path = dir.0.join("state");
+        // A record whose label no longer matches is dropped, and the
+        // version goes back down with it.
+        for (records, written) in [
+            (
+                "read\tEngineering\tdana\tdead code\n\
+                 poll\tEngineering\tdana\tdead code\tmaybe\n",
+                "workit-state 3\nread\tEngineering\tdana\tdead code\n",
+            ),
+            (
+                "hidden\tFood\tchef\tpizza\n\
+                 poll\tDogs\tkim\tbiscuit\tyes\n",
+                "workit-state 2\nhidden\tFood\tchef\tpizza\n",
+            ),
+            (
+                "saved\tFood\tchef\tpizza\n\
+                 poll\tFood\tchef\tpizza\tcrust\n",
+                "workit-state 1\nsaved\tFood\tchef\tpizza\n",
+            ),
+            ("poll\tFood\tchef\tpasta\tthin\n", "workit-state 1\n"),
+            (
+                "poll\tFood\tchef\tpizza\tthin\n",
+                "workit-state 4\npoll\tFood\tchef\tpizza\tthin\n",
+            ),
+        ] {
+            fs::write(&path, format!("workit-state 4\n{records}")).unwrap();
+            run(&path, poll_seed(), |_| {});
+            assert_eq!(fs::read_to_string(&path).unwrap(), written, "{records}");
+        }
+    }
+
+    #[test]
+    fn a_poll_record_that_matches_nothing_is_dropped() {
+        let bytes = "workit-state 4\n\
+            poll\tEngineering\tdana\tdead code\tmaybe\n\
+            poll\tEngineering\tdana\tdead code\tYes\n\
+            poll\tDogs\tkim\tbiscuit\tyes\n\
+            poll\tEngineering\tdana\tdead\tyes\n\
+            poll\tEngineering\tdana\tdead code\tmarco\n\
+            vote\tup\tEngineering\tdana\tdead code\n";
+        let mut app = poll_seed();
+        assert_eq!(
+            apply(&mut app, bytes.as_bytes()),
+            Ok(0),
+            "none is malformed"
+        );
+        assert_eq!(poll_votes(&app, "dead code"), (vec![3, 1], None));
+        assert_eq!(poll_votes(&app, "pizza"), (vec![5, 5], None));
+        assert_eq!(find(&app, "biscuit").poll, None);
+        assert_eq!(find(&app, "dead code").score, 101, "the rest loads");
+        assert_eq!(
+            encode(&app, &seed_joined(&poll_seed())),
+            "workit-state 1\nvote\tup\tEngineering\tdana\tdead code\n"
+        );
+    }
+
+    #[test]
+    fn only_the_first_poll_record_for_a_post_counts() {
+        let bytes = "workit-state 4\n\
+            poll\tEngineering\tdana\tdead code\tmaybe\n\
+            poll\tEngineering\tdana\tdead code\tno\n\
+            poll\tEngineering\tdana\tdead code\tno\n\
+            poll\tEngineering\tdana\tdead code\tyes\n\
+            poll\tFood\tchef\tpizza\tdeep\n\
+            poll\tFood\tchef\tpizza\tdeep\n";
+        let mut app = poll_seed();
+        assert_eq!(apply(&mut app, bytes.as_bytes()), Ok(0));
+        assert_eq!(
+            poll_votes(&app, "dead code"),
+            (vec![3, 2], Some(1)),
+            "up once"
+        );
+        // A closed poll's vote was cast while it was open: it counts.
+        assert_eq!(poll_votes(&app, "pizza"), (vec![5, 6], Some(1)));
+        assert_eq!(
+            encode(&app, &seed_joined(&poll_seed())),
+            "workit-state 4\n\
+             poll\tEngineering\tdana\tdead code\tno\n\
+             poll\tFood\tchef\tpizza\tdeep\n",
+            "one record each"
+        );
+        press(&mut app, "j\n2");
+        assert_eq!(app.status, Some("This poll is closed"));
+        assert_eq!(poll_votes(&app, "pizza"), (vec![5, 6], Some(1)));
+    }
+
+    #[test]
+    fn a_poll_record_in_a_version_1_2_or_3_file_is_malformed() {
+        let records = "vote\tup\tEngineering\tdana\tdead code\n\
+            poll\tEngineering\tdana\tdead code\tyes\n\
+            saved\tFood\tchef\tpizza\n";
+        let dir = TempDir::new("poll-old-versions");
+        let path = dir.0.join("state");
+        for version in [VERSION, VERSION_HIDDEN, VERSION_READ] {
+            let file = format!("{version}\n{records}");
+            let mut app = poll_seed();
+            assert_eq!(apply(&mut app, file.as_bytes()), Ok(1), "{version}");
+            assert_eq!(poll_votes(&app, "dead code"), (vec![3, 1], None));
+            assert_eq!(find(&app, "dead code").score, 101, "the rest loads");
+            assert!(find(&app, "pizza").saved);
+
+            fs::write(&path, &file).unwrap();
+            let mut app = poll_seed();
+            let (store, message) = Store::load(path.clone(), &mut app);
+            assert!(message.unwrap().starts_with("ignored 1 malformed line(s)"));
+            store.save(&app).unwrap();
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                "workit-state 1\n\
+                 vote\tup\tEngineering\tdana\tdead code\n\
+                 saved\tFood\tchef\tpizza\n",
+                "the next save drops it ({version})"
+            );
+        }
+        // In a version 4 file, a `poll` record is still checked like the rest.
+        let bad = "workit-state 4\n\
+            poll\tEngineering\tdana\tdead code\n\
+            poll\tEngineering\tdana\tdead code\tyes\textra\n\
+            poll\tyes\n\
+            poll\tEngineering\tdana\tdead code\tye\\s\n";
+        let mut app = poll_seed();
+        assert_eq!(apply(&mut app, bad.as_bytes()), Ok(4));
+        assert_eq!(poll_votes(&app, "dead code"), (vec![3, 1], None));
+    }
+
+    #[test]
+    fn a_version_5_file_with_poll_records_is_left_alone() {
+        let dir = TempDir::new("version-5-poll");
+        let path = dir.0.join("state");
+        let contents = "workit-state 5\n\
+            poll\tEngineering\tdana\tdead code\tyes\n\
+            read\tEngineering\tdana\tdead code\n";
+        fs::write(&path, contents).unwrap();
+        let mut app = poll_seed();
+        let (store, message) = Store::load(path.clone(), &mut app);
+        let message = message.unwrap();
+        assert!(message.contains("left unchanged"), "{message}");
+        assert!(message.contains(
+            "\"workit-state 1\", \"workit-state 2\", \"workit-state 3\" or \"workit-state 4\""
+        ));
+        assert_eq!(poll_votes(&app, "dead code"), (vec![3, 1], None));
+        press(&mut app, "\n2q");
+        store.save(&app).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        assert_eq!(dir.entries(), ["state"]);
     }
 }

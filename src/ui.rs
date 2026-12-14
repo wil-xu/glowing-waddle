@@ -34,6 +34,7 @@ use crate::data::Comment;
 use crate::data::MAX_BODY_CHARS;
 use crate::data::MAX_COMMENT_CHARS;
 use crate::data::MAX_TITLE_CHARS;
+use crate::data::Poll;
 use crate::data::Post;
 use crate::data::Vote;
 use crate::data::YOU;
@@ -62,6 +63,13 @@ const COMPOSER_ROWS: u16 = 3;
 const FIND_ROWS: u16 = 1;
 /// The Create a post form's Title field's text rows, inside its border.
 const FORM_TITLE_ROWS: u16 = 2;
+/// The widest a poll result's bar gets, so it stays a bar on a wide
+/// terminal.
+const POLL_BAR_MAX: usize = 20;
+/// The narrowest bar a poll result draws. With less room it goes.
+const POLL_BAR_MIN: usize = 4;
+/// The room a poll result keeps for its label before the bar has to go.
+const POLL_LABEL_MIN: usize = 12;
 
 fn compact(n: i64) -> String {
     if n.abs() < 1_000 {
@@ -290,6 +298,16 @@ const SEARCH_HINTS: &[Hint] = &[
 // hint: exactly the limit. `/ find` (8 more) made it give up `c share`, the
 // hint that does least: `c` only shows a toast, the feed sets leave it out
 // too, and `?` lists it. That makes 79.
+//
+// No set hints at voting in a poll, not even while the open post's poll
+// takes your vote. A votable poll draws `[1]`, `[2]`, ... before its
+// options, naming the digit that votes for each, and each row votes on a
+// click too, just as the `Reply` label stands in for `r reply`. `1-4 vote`
+// (10 columns) would make this set 89, so it would cost a hint you can't
+// guess, and a set of its own for votable polls would change under you the
+// moment you vote, and from one post to the next. Once you have voted, or
+// on a closed poll, the digits only toast, so there is nothing to hint. `?`
+// lists `1-9`.
 const POST_HINTS: &[Hint] = &[
     ("j/k", "scroll"),
     ("n/p", "comments"),
@@ -414,7 +432,8 @@ fn hints(app: &App) -> &'static [Hint] {
 /// (only a toast, and left out of the feed sets too) and the focused set
 /// `r reply` (shown by the unfocused set first, and by the `Reply` label
 /// under every expanded comment), and `e`/`D` are in no set (the `Edit` and
-/// `Delete` labels under each of your comments name them). `?` lists every
+/// `Delete` labels under each of your comments name them), and neither are
+/// the poll digits (a votable poll's `[k]` rows name them). `?` lists every
 /// key. While `D` asks, the row shows `Delete this comment? (y/n)` instead.
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     // `D` asks before it deletes, in place of the hints. Any key answers,
@@ -523,6 +542,7 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
             (&["r"], "reply to the focused comment, or the post"),
             (&["e"], "edit your focused comment"),
             (&["D"], "delete your focused comment, y to confirm"),
+            (&["1-9"], "vote for that option of an open poll, once"),
             (&["enter"], "collapse / expand the focused comment"),
             (&["s"], "save / unsave the post"),
             (&["m"], "mark the post read / unread"),
@@ -623,6 +643,10 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
             (&["click Reply"], "reply to that comment, like r"),
             (&["click Edit"], "edit your comment, like e"),
             (&["click Delete"], "delete your comment, like D"),
+            (
+                &["click option"],
+                "vote for it in an open poll, like its digit",
+            ),
             (
                 &["click Create"],
                 "the sidebar's button: write a post, like C",
@@ -1449,9 +1473,146 @@ fn highlight_rows(
         .collect()
 }
 
+/// A card's rows: its borders, the meta row, the wrapped title, the
+/// preview, the poll row (only with a poll) and the action row.
 fn card_height(post: &Post, width: usize) -> u16 {
-    let lines = 1 + wrap(&post.title, width).len() + preview(post, width).len() + 1;
+    let poll = usize::from(post.poll.is_some());
+    let lines = 1 + wrap(&post.title, width).len() + preview(post, width).len() + poll + 1;
     lines as u16 + 2
+}
+
+/// A poll's vote count: `1 vote`, else `N votes` with `N` as short as a
+/// comment count (`732`, `1.8k`).
+fn poll_votes(total: u32) -> String {
+    if total == 1 {
+        "1 vote".to_owned()
+    } else {
+        format!("{} votes", compact(i64::from(total)))
+    }
+}
+
+/// A poll's header: `Poll · N votes`, `Poll closed · N votes` once it is
+/// closed, and ` · Voted` after either once you have voted. The post view's
+/// first poll row, and a card's poll row.
+fn poll_header(poll: &Poll) -> Vec<Span<'static>> {
+    let mut spans = vec![
+        Span::styled(
+            if poll.closed { "Poll closed" } else { "Poll" },
+            Style::new().fg(Color::White).bold(),
+        ),
+        Span::styled(
+            format!(" · {}", poll_votes(poll.total())),
+            Style::new().fg(DIM),
+        ),
+    ];
+    if poll.choice.is_some() {
+        spans.push(Span::styled(" · Voted", Style::new().fg(DIM)));
+    }
+    spans
+}
+
+/// `spans` in at most `width` cells: as they are when they fit, else cut
+/// to end in `…`. Every glyph here is one cell wide.
+fn fit(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
+    let len: usize = spans.iter().map(|span| span.content.chars().count()).sum();
+    if len <= width {
+        return spans;
+    }
+    let mut out = clip(spans, width.saturating_sub(1));
+    if width > 0 {
+        out.push(Span::styled("…", Style::new().fg(DIM)));
+    }
+    out
+}
+
+/// The post view's poll block, at most `width` cells wide: the header, then
+/// one row per option. While the poll takes your vote, each row is
+/// `[k] <label>` and the results stay hidden. Once you have voted, or it is
+/// closed, each row is `✓` on your choice (blank on the others), the label,
+/// a bar for its share of the votes and its percentage. A long label is cut
+/// with `…`; at narrow widths the bar shrinks, then goes. Also returns how
+/// many cells each option row draws while the poll is votable (what a
+/// click on it hits), and nothing once it shows results.
+fn poll_lines(poll: &Poll, width: usize) -> (Vec<Line<'static>>, Vec<usize>) {
+    let mut lines = vec![Line::from(fit(poll_header(poll), width))];
+    let mut cells = Vec::new();
+    if poll.votable() {
+        for (n, option) in poll.options.iter().enumerate() {
+            let spans = fit(
+                vec![
+                    Span::styled(format!("[{}] ", n + 1), Style::new().fg(ORANGE).bold()),
+                    Span::styled(option.label, Style::new().fg(Color::White)),
+                ],
+                width,
+            );
+            cells.push(spans.iter().map(|s| s.content.chars().count()).sum());
+            lines.push(Line::from(spans));
+        }
+        return (lines, cells);
+    }
+    let total = poll.total();
+    let longest = poll
+        .options
+        .iter()
+        .map(|option| option.label.chars().count())
+        .max()
+        .unwrap_or(0);
+    // `✓ ` takes 2 cells and ` 100%` 5. The label and the bar share the
+    // rest, with a blank between them.
+    let room = width.saturating_sub(2 + 5);
+    let (label_width, bar) = if room >= longest + 1 + POLL_BAR_MIN {
+        (longest, (room - longest - 1).min(POLL_BAR_MAX))
+    } else if room >= POLL_LABEL_MIN + 1 + POLL_BAR_MIN {
+        (room - 1 - POLL_BAR_MIN, POLL_BAR_MIN)
+    } else {
+        (room, 0)
+    };
+    for (n, option) in poll.options.iter().enumerate() {
+        let chosen = poll.choice == Some(n);
+        let (mark, label, filled, percent) = if chosen {
+            (
+                Style::new().fg(ORANGE).bold(),
+                Style::new().fg(Color::White).bold(),
+                Style::new().fg(ORANGE),
+                Style::new().fg(Color::White).bold(),
+            )
+        } else {
+            (
+                Style::new(),
+                Style::new().fg(Color::Gray),
+                Style::new().fg(DIM),
+                Style::new().fg(DIM),
+            )
+        };
+        let text = if label_width == 0 {
+            String::new()
+        } else {
+            truncate(option.label, label_width)
+        };
+        let mut spans = vec![
+            Span::styled(if chosen { "✓ " } else { "  " }, mark),
+            Span::styled(format!("{text:<label_width$}"), label),
+        ];
+        if bar > 0 {
+            let full = if total == 0 {
+                0
+            } else {
+                let (votes, total) = (u64::from(option.votes), u64::from(total));
+                ((bar as u64 * votes + total / 2) / total) as usize
+            };
+            spans.extend([
+                Span::raw(" "),
+                Span::styled("█".repeat(full), filled),
+                Span::styled("░".repeat(bar - full), Style::new().fg(BORDER)),
+            ]);
+        }
+        spans.push(Span::styled(
+            format!(" {:>3}%", Poll::percent(option.votes, total)),
+            percent,
+        ));
+        lines.push(Line::from(clip(spans, width)));
+    }
+    (lines, cells)
 }
 
 /// The group/author/age/flair row, shortened to fit `width`: first "Posted
@@ -1614,6 +1775,12 @@ fn render_card(
             preview(post, width),
             Style::new().fg(Color::Gray),
         ))
+        // A poll's row, right above the action row: the post view's header.
+        .chain(
+            post.poll
+                .iter()
+                .map(|poll| Line::from(fit(poll_header(poll), width))),
+        )
         .collect();
     let (actions, save) = actions_line(post);
     let text = Rect {
@@ -1988,6 +2155,24 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
         ));
         lines.push(Line::raw(""));
     }
+    // The poll, between the body (or the title) and the action row, then a
+    // blank row. Its option rows are clickable while it takes your vote,
+    // only in the post view itself: never under the composer or the bar.
+    let mut options: Vec<(u16, u16, Target)> = Vec::new();
+    if let Some(poll) = &post.poll {
+        let (rows, cells) = poll_lines(poll, width);
+        let first = lines.len() as u16 + 1;
+        if matches!(app.mode, Mode::Post { .. })
+            && let Some(i) = app.shown_index()
+        {
+            for (n, cells) in cells.into_iter().enumerate() {
+                let cells = u16::try_from(cells).unwrap_or(u16::MAX);
+                options.push((first + n as u16, cells, Target::PollOption(i, n)));
+            }
+        }
+        lines.extend(rows);
+        lines.push(Line::raw(""));
+    }
     let (mut action, _) = actions_line(post);
     action.spans.splice(
         0..0,
@@ -2090,6 +2275,15 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
                 ..text
             };
             hits.regions.push((rect, Target::Comment(path)));
+        }
+    }
+    // Only the cells a votable poll's option row draws, from its left edge.
+    for (row, cells, target) in options {
+        let width = cells.min(text.width);
+        if let Some(y) = on_screen(row)
+            && width > 0
+        {
+            hits.regions.push((Rect::new(text.x, y, width, 1), target));
         }
     }
     // Only the cells of each label that the clipped row actually shows.
@@ -8745,5 +8939,779 @@ mod tests {
         press(&mut app, KeyCode::Char('n'));
         let buf = buffer(&mut app, 80, 24);
         assert!(footer_of(&buf).starts_with(" n/p comments"), "cancelled");
+    }
+
+    // Polls, on the seed: the microservices post (open, 412/87/233), the
+    // Sydney post (open, no votes) and open enrollment (closed, 1180/655).
+
+    const MICRO: &str = "Unpopular opinion: most of our microservices should be one service";
+    const SYDNEY: &str = "To everyone scheduling 8am Pacific meetings: some of us are in Sydney";
+    const ENROLL: &str = "Open enrollment starts next week — here's what's new";
+
+    fn index_of(app: &App, title: &str) -> usize {
+        app.posts.iter().position(|p| p.title == title).unwrap()
+    }
+
+    fn poll_of<'a>(app: &'a App, title: &str) -> &'a Poll {
+        app.posts[index_of(app, title)].poll.as_ref().unwrap()
+    }
+
+    /// The seed on All, in the Card view, with `title` selected.
+    fn on_all(title: &str) -> App {
+        let mut app = App::new();
+        go_to(&mut app, Feed::All);
+        let i = index_of(&app, title);
+        app.selected = app.view.iter().position(|&v| v == i).unwrap();
+        app
+    }
+
+    /// `on_all`, with the post opened.
+    fn open_poll(title: &str) -> App {
+        let mut app = on_all(title);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        app
+    }
+
+    fn text_of(line: &Line) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    fn poll_regions(app: &App) -> Vec<(Rect, Target)> {
+        app.hits
+            .as_ref()
+            .unwrap()
+            .regions
+            .iter()
+            .filter(|(_, target)| matches!(target, Target::PollOption(..)))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn poll_counts_and_percentages() {
+        for (total, text) in [
+            (0, "0 votes"),
+            (1, "1 vote"),
+            (2, "2 votes"),
+            (732, "732 votes"),
+            (1_000, "1k votes"),
+            (1_835, "1.8k votes"),
+        ] {
+            assert_eq!(poll_votes(total), text);
+        }
+        for (votes, total, percent) in [
+            (412, 732, 56),
+            (87, 732, 12),
+            (233, 732, 32),
+            (1, 3, 33),
+            (2, 3, 67),
+            (1, 2, 50),
+            (1, 8, 13),
+            (5, 5, 100),
+            (1_180, 1_835, 64),
+            (655, 1_835, 36),
+            (0, 5, 0),
+            (0, 0, 0),
+            (u32::MAX, u32::MAX, 100),
+        ] {
+            assert_eq!(Poll::percent(votes, total), percent, "{votes} of {total}");
+        }
+        let thirds = Poll::new(&[("a", 1), ("b", 1), ("c", 1)]);
+        let sum: u32 = thirds
+            .options
+            .iter()
+            .map(|o| Poll::percent(o.votes, thirds.total()))
+            .sum();
+        assert_eq!(sum, 99, "not adjusted to add up to 100");
+
+        let mut app = App::new();
+        let header =
+            |app: &App, title: &str| text_of(&Line::from(poll_header(poll_of(app, title))));
+        assert_eq!(header(&app, MICRO), "Poll · 732 votes");
+        assert_eq!(header(&app, SYDNEY), "Poll · 0 votes");
+        assert_eq!(header(&app, ENROLL), "Poll closed · 1.8k votes");
+        let i = index_of(&app, SYDNEY);
+        let poll = app.posts[i].poll.as_mut().unwrap();
+        poll.options[0].votes += 1;
+        poll.choice = Some(0);
+        assert_eq!(header(&app, SYDNEY), "Poll · 1 vote · Voted");
+    }
+
+    #[test]
+    fn a_votable_poll_shows_its_options_and_hides_the_results() {
+        for width in [80, 110] {
+            let mut app = open_poll(MICRO);
+            let buf = buffer(&mut app, width, 24);
+            let screen = rows(&buf);
+            let (x, y) = find(&buf, "Poll · 732 votes");
+            let y = usize::from(y);
+            let at = |row: usize| screen[row].chars().skip(usize::from(x)).collect::<String>();
+            assert!(at(y - 2).contains("mind."), "the body ends two rows up");
+            assert!(
+                at(y - 1).chars().take(30).all(|c| c == ' '),
+                "then a blank row"
+            );
+            for (n, label) in [
+                "Merge them into one service",
+                "Keep the 14 services",
+                "Depends on the team",
+            ]
+            .iter()
+            .enumerate()
+            {
+                assert!(
+                    at(y + 1 + n).starts_with(&format!("[{}] {label} ", n + 1)),
+                    "{width}"
+                );
+                let cell = &buf[(x, (y + 1 + n) as u16)];
+                assert_eq!((cell.symbol(), cell.fg), ("[", ORANGE));
+                assert!(cell.modifier.contains(Modifier::BOLD));
+            }
+            assert!(at(y + 4).chars().take(30).all(|c| c == ' '), "a blank row");
+            assert!(
+                at(y + 5).starts_with("▲ 921 ▼   ▤ 393 Comments"),
+                "the action row"
+            );
+            let all = screen.join("\n");
+            for hidden in ["%", "█", "░", "✓", "Voted"] {
+                assert!(!all.contains(hidden), "{hidden} at {width}");
+            }
+            assert_eq!(poll_regions(&app).len(), 3);
+        }
+    }
+
+    #[test]
+    fn voting_shows_the_results_with_a_check() {
+        for (width, bars) in [
+            (
+                110,
+                [
+                    "██████████░░░░░░░",
+                    "██░░░░░░░░░░░░░░░",
+                    "█████░░░░░░░░░░░░",
+                ],
+            ),
+            (
+                80,
+                [
+                    "███████████░░░░░░░░",
+                    "██░░░░░░░░░░░░░░░░░",
+                    "██████░░░░░░░░░░░░░",
+                ],
+            ),
+        ] {
+            let mut app = open_poll(MICRO);
+            press(&mut app, KeyCode::Char('1'));
+            let buf = buffer(&mut app, width, 24);
+            let screen = rows(&buf);
+            let (x, y) = find(&buf, "Poll · 733 votes · Voted");
+            let at = |row: u16| {
+                screen[usize::from(row)]
+                    .chars()
+                    .skip(usize::from(x))
+                    .collect::<String>()
+            };
+            for (n, (label, percent)) in [
+                ("✓ Merge them into one service", "  56%"),
+                ("  Keep the 14 services       ", "  12%"),
+                ("  Depends on the team        ", "  32%"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let row = format!("{label} {}{percent} ", bars[n]);
+                assert!(
+                    at(y + 1 + n as u16).starts_with(&row),
+                    "{width}: {:?}",
+                    at(y + 1 + n as u16)
+                );
+            }
+            let check = &buf[(x, y + 1)];
+            assert_eq!((check.symbol(), check.fg), ("✓", ORANGE));
+            assert_eq!(buf[(x + 2, y + 1)].fg, Color::White, "your choice's label");
+            assert_eq!(buf[(x + 2, y + 2)].fg, Color::Gray);
+            assert_eq!(rows(&buf).iter().filter(|r| r.contains('✓')).count(), 1);
+            assert_eq!(footer_of(&buf), " ✔ Vote recorded");
+            assert!(poll_regions(&app).is_empty(), "results aren't clickable");
+        }
+    }
+
+    #[test]
+    fn a_closed_poll_shows_its_results_and_marks_nothing() {
+        let mut app = open_poll(ENROLL);
+        let buf = buffer(&mut app, 110, 24);
+        let (x, y) = find(&buf, "Poll closed · 1.8k votes");
+        let screen = rows(&buf);
+        let at = |row: u16| {
+            screen[usize::from(row)]
+                .chars()
+                .skip(usize::from(x))
+                .collect::<String>()
+        };
+        assert!(
+            at(y + 1).starts_with("  Yes, I've picked my plan "),
+            "{:?}",
+            at(y + 1)
+        );
+        assert!(at(y + 1).contains("█░"), "a bar");
+        assert!(at(y + 1).contains(" 64% "));
+        assert!(at(y + 2).starts_with("  Not yet                  "));
+        assert!(at(y + 2).contains(" 36% "));
+        assert!(!screen.join("").contains('✓'));
+        assert!(poll_regions(&app).is_empty());
+        press(&mut app, KeyCode::Char('1'));
+        assert_eq!(
+            footer_of(&buffer(&mut app, 110, 24)),
+            " ✔ This poll is closed"
+        );
+
+        // One vote among none: 100% and three 0%s.
+        let mut app = open_poll(SYDNEY);
+        press(&mut app, KeyCode::Char('2'));
+        let buf = buffer(&mut app, 110, 24);
+        let (x, y) = find(&buf, "Poll · 1 vote · Voted");
+        let screen = rows(&buf);
+        let row = |n: u16| {
+            screen[usize::from(y + n)]
+                .chars()
+                .skip(usize::from(x))
+                .collect::<String>()
+        };
+        assert!(row(1).starts_with("  Rotate meeting times") && row(1).contains("░   0% "));
+        assert!(row(2).starts_with("✓ Record every meeting") && row(2).contains("█ 100% "));
+        assert!(!row(2).contains('░'), "a full bar");
+        assert!(row(3).starts_with("  Go async by default") && row(3).contains("   0% "));
+        assert!(row(4).starts_with("  Keep 8am Pacific") && row(4).contains("   0% "));
+    }
+
+    #[test]
+    fn poll_rows_never_overflow_and_shrink_at_narrow_widths() {
+        let mut voted = poll_of(&App::new(), MICRO).clone();
+        voted.options[0].votes += 1;
+        voted.choice = Some(0);
+        let app = App::new();
+        let polls = [
+            poll_of(&app, MICRO).clone(),
+            voted,
+            poll_of(&app, ENROLL).clone(),
+            poll_of(&app, SYDNEY).clone(),
+        ];
+        for poll in &polls {
+            let longest = poll
+                .options
+                .iter()
+                .map(|o| o.label.chars().count())
+                .max()
+                .unwrap();
+            for width in 0..=200 {
+                let (lines, cells) = poll_lines(poll, width);
+                assert_eq!(lines.len(), poll.options.len() + 1);
+                for line in &lines {
+                    assert!(line.width() <= width, "{width}: {:?}", text_of(line));
+                }
+                let header = text_of(&lines[0]);
+                let full = text_of(&Line::from(poll_header(poll)));
+                if full.chars().count() > width && width > 0 {
+                    assert!(header.ends_with('…'), "{header:?}");
+                }
+                for (n, line) in lines[1..].iter().enumerate() {
+                    let row = text_of(line);
+                    let label = poll.options[n].label;
+                    if poll.votable() {
+                        let whole = format!("[{}] {label}", n + 1);
+                        assert_eq!(cells[n], row.chars().count());
+                        if whole.chars().count() <= width {
+                            assert_eq!(row, whole);
+                        } else if width > 0 {
+                            assert!(row.ends_with('…'), "{row:?}");
+                        }
+                        continue;
+                    }
+                    assert!(cells.is_empty(), "no clickable rows once results show");
+                    let bar = row.chars().filter(|&c| c == '█' || c == '░').count();
+                    if width >= 7 {
+                        assert!(row.ends_with('%'), "{width}: {row:?}");
+                    }
+                    if width >= 7 + longest + 1 + POLL_BAR_MIN {
+                        assert_eq!(bar, (width - 7 - longest - 1).min(POLL_BAR_MAX), "{width}");
+                        assert!(!row.contains('…'), "{row:?}");
+                    } else if width >= 7 + POLL_LABEL_MIN + 1 + POLL_BAR_MIN {
+                        assert_eq!(bar, POLL_BAR_MIN, "the bar shrinks");
+                        let room = width - 7 - 1 - POLL_BAR_MIN;
+                        assert_eq!(row.contains('…'), label.chars().count() > room, "{row:?}");
+                    } else {
+                        assert_eq!(bar, 0, "the bar goes at {width}");
+                        if width > 7 && label.chars().count() > width - 7 {
+                            assert!(row.contains('…'), "{row:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scrolling_reveal_and_comment_regions_line_up_below_the_poll() {
+        for (width, voted) in [(110, false), (80, false), (110, true), (60, true)] {
+            let mut app = open_poll(MICRO);
+            if voted {
+                press(&mut app, KeyCode::Char('2'));
+            }
+            let post = index_of(&app, MICRO);
+            let check = |app: &mut App| {
+                let buf = buffer(app, width, 14);
+                let screen = rows(&buf);
+                let regions = app.hits.as_ref().unwrap().regions.clone();
+                for (rect, target) in &regions {
+                    if let Target::Comment(path) = target {
+                        let author = app::comment(&app.posts[post].comments, path)
+                            .unwrap()
+                            .author;
+                        assert!(
+                            screen[usize::from(rect.y)].contains(&format!("u/{author} ")),
+                            "{width}: {author} at {}",
+                            rect.y
+                        );
+                    }
+                }
+                if let Some(focus) = app.thread.focus.clone() {
+                    assert!(
+                        regions
+                            .iter()
+                            .any(|(_, t)| *t == Target::Comment(focus.clone())),
+                        "the focused header is on screen"
+                    );
+                }
+                buf
+            };
+            for _ in 0..3 {
+                press(&mut app, KeyCode::Char('n'));
+                check(&mut app);
+            }
+            for _ in 0..3 {
+                press(&mut app, KeyCode::Char('p'));
+                check(&mut app);
+            }
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char('G'));
+            let buf = check(&mut app);
+            let last = rows(&buf)[buf.area.height as usize - 3].clone();
+            assert!(last.contains("··· 390 more comments"), "{width}: {last:?}");
+            let Mode::Post { scroll } = app.mode else {
+                panic!("{:?}", app.mode)
+            };
+            press(&mut app, KeyCode::Char('k'));
+            check(&mut app);
+            assert_eq!(
+                app.mode,
+                Mode::Post { scroll: scroll - 1 },
+                "k moves at once"
+            );
+        }
+    }
+
+    #[test]
+    fn option_rows_are_clickable_only_while_votable() {
+        let mut app = open_poll(MICRO);
+        let post = index_of(&app, MICRO);
+        let buf = buffer(&mut app, 110, 30);
+        let (x, _) = find(&buf, "Poll · 732 votes");
+        let mut expected = Vec::new();
+        for (n, label) in [
+            "Merge them into one service",
+            "Keep the 14 services",
+            "Depends on the team",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let text = format!("[{}] {label}", n + 1);
+            let (rx, ry) = find(&buf, &text);
+            assert_eq!(rx, x);
+            expected.push((
+                Rect::new(rx, ry, text.chars().count() as u16, 1),
+                Target::PollOption(post, n),
+            ));
+        }
+        assert_eq!(poll_regions(&app), expected, "exactly the drawn cells");
+        // The blank right after a row and the header do nothing.
+        let (rect, _) = expected[1];
+        click(&mut app, (rect.right(), rect.y));
+        let (hx, hy) = find(&buf, "Poll · 732");
+        click(&mut app, (hx, hy));
+        assert_eq!((app.status, poll_of(&app, MICRO).choice), (None, None));
+        // Its last cell votes, like `2`.
+        click(&mut app, (rect.right() - 1, rect.y));
+        assert_eq!(app.status, Some("Vote recorded"));
+        assert_eq!(poll_of(&app, MICRO).options[1].votes, 88);
+        assert_eq!(poll_of(&app, MICRO).choice, Some(1));
+        // A click before the next frame, on the old region, does nothing more.
+        click(&mut app, (expected[0].0.x, expected[0].0.y));
+        assert_eq!((app.status, poll_of(&app, MICRO).choice), (None, Some(1)));
+        assert_eq!(poll_of(&app, MICRO).options[0].votes, 412);
+        buffer(&mut app, 110, 30);
+        assert!(
+            poll_regions(&app).is_empty(),
+            "the results aren't clickable"
+        );
+
+        // Never while the composer or the find bar is open, nor in the feed
+        // or a profile.
+        let mut app = open_poll(MICRO);
+        press(&mut app, KeyCode::Char('r'));
+        buffer(&mut app, 110, 30);
+        assert!(poll_regions(&app).is_empty(), "composer");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('/'));
+        buffer(&mut app, 110, 30);
+        assert!(poll_regions(&app).is_empty(), "find bar");
+        press(&mut app, KeyCode::Esc);
+        buffer(&mut app, 110, 30);
+        assert_eq!(poll_regions(&app).len(), 3, "back in the post view");
+        press(&mut app, KeyCode::Char('q'));
+        buffer(&mut app, 110, 30);
+        assert!(poll_regions(&app).is_empty(), "feed");
+        press(&mut app, KeyCode::Char('u'));
+        buffer(&mut app, 110, 30);
+        assert_eq!(app.mode, Mode::Profile);
+        assert!(poll_regions(&app).is_empty(), "profile");
+        // A post opened from the profile is a post view like any other.
+        press(&mut app, KeyCode::Enter);
+        buffer(&mut app, 110, 30);
+        assert_eq!(poll_regions(&app).len(), 3);
+        let (rect, target) = poll_regions(&app)[0].clone();
+        assert_eq!(target, Target::PollOption(post, 0));
+        click(&mut app, (rect.x, rect.y));
+        assert_eq!(poll_of(&app, MICRO).choice, Some(0));
+    }
+
+    #[test]
+    fn option_regions_cover_only_drawn_rows_at_every_width_and_scroll() {
+        let labels = [
+            "Merge them into one service",
+            "Keep the 14 services",
+            "Depends on the team",
+        ];
+        for width in 8..70u16 {
+            let height = 16;
+            let mut app = open_poll(MICRO);
+            // No nav or sidebar below 70 columns: the post box spans the
+            // column, and its text area sits inside the border and padding.
+            let text = Rect::new(2, 4, width - 4, height - 6);
+            let mut seen = [false; 3];
+            for _ in 0..1000 {
+                let buf = buffer(&mut app, width, height);
+                let screen = rows(&buf);
+                let regions = poll_regions(&app);
+                for (rect, target) in &regions {
+                    let Target::PollOption(_, n) = *target else {
+                        unreachable!()
+                    };
+                    seen[n] = true;
+                    assert!(text.contains(rect.as_position()) && rect.right() <= text.right());
+                    assert!(rect.bottom() <= text.bottom() && rect.height == 1);
+                    let drawn: String = screen[usize::from(rect.y)]
+                        .chars()
+                        .skip(usize::from(rect.x))
+                        .take(usize::from(rect.width))
+                        .collect();
+                    let whole = format!("[{}] {}", n + 1, labels[n]);
+                    assert!(
+                        whole.starts_with(drawn.trim_end_matches('…')),
+                        "{width}: {drawn:?}"
+                    );
+                    if rect.right() < text.right() {
+                        assert_eq!(buf[(rect.right(), rect.y)].symbol(), " ", "{width}");
+                    }
+                }
+                // Every option row on screen has its region.
+                for y in text.y..text.bottom() {
+                    let row: String = screen[usize::from(y)].chars().skip(2).collect();
+                    let starts = (1..=3).find(|n| row.starts_with(&format!("[{n}]")));
+                    if let Some(n) = starts {
+                        assert!(
+                            regions.iter().any(|(r, t)| r.y == y
+                                && *t == Target::PollOption(index_of(&app, MICRO), n - 1)),
+                            "{width}: row {y}"
+                        );
+                    }
+                }
+                if seen.iter().all(|&s| s) && regions.is_empty() {
+                    break;
+                }
+                press(&mut app, KeyCode::Char('j'));
+            }
+            assert!(
+                seen.iter().all(|&s| s),
+                "{width}: every option was on screen"
+            );
+        }
+    }
+
+    #[test]
+    fn cards_with_a_poll_get_a_row_above_their_actions() {
+        for width in [80, 110] {
+            let mut app = on_all(MICRO);
+            app.offset = app.selected;
+            let buf = buffer(&mut app, width, 24);
+            let (x, y) = find(&buf, "Poll · 732 votes");
+            let (ax, ay) = find(&buf, "▤ 393 Comments");
+            assert_eq!((ax, ay), (x, y + 1), "right above the action row");
+            assert!(
+                rows(&buf)[usize::from(y - 1)].contains('…'),
+                "the preview's end"
+            );
+            // The card is one row taller than without the poll.
+            let post = &app.posts[index_of(&app, MICRO)];
+            let plain = Post {
+                poll: None,
+                ..post.clone()
+            };
+            for w in [10, 40, 48] {
+                assert_eq!(card_height(post, w), card_height(&plain, w) + 1);
+            }
+        }
+        // Voted, and closed, cards.
+        let mut app = open_poll(SYDNEY);
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('q'));
+        app.offset = app.selected;
+        let buf = buffer(&mut app, 110, 24);
+        let (x, y) = find(&buf, "Poll · 1 vote · Voted");
+        assert_eq!(find(&buf, "▤ 19 Comments"), (x, y + 1));
+        let mut app = on_all(ENROLL);
+        app.offset = app.selected;
+        let buf = buffer(&mut app, 80, 24);
+        let (x, y) = find(&buf, "Poll closed · 1.8k votes");
+        assert_eq!(find(&buf, "▤ 91 Comments"), (x, y + 1));
+
+        // A profile's Posts tab draws the same card.
+        for width in [80, 110] {
+            let mut app = on_all(MICRO);
+            press(&mut app, KeyCode::Char('u'));
+            let buf = buffer(&mut app, width, 24);
+            let (x, y) = find(&buf, "Poll · 732 votes");
+            assert_eq!(find(&buf, "▤ 393 Comments"), (x, y + 1), "{width}");
+            // Its Save label is on the action row, below the poll row.
+            let (sx, sy) = find_all(&buf, "☆ Save")
+                .into_iter()
+                .find(|&(_, sy)| sy == y + 1)
+                .expect("its Save label");
+            click(&mut app, (sx, sy));
+            assert!(app.posts[index_of(&app, MICRO)].saved);
+            assert_eq!(app.mode, Mode::Profile);
+        }
+    }
+
+    #[test]
+    fn compact_rows_are_unchanged_by_a_poll() {
+        for width in [80, 110, 140] {
+            let mut app = on_all(MICRO);
+            press(&mut app, KeyCode::Char('v'));
+            press(&mut app, KeyCode::Char('j'));
+            let with = buffer(&mut app, width, 24);
+            assert!(!rows(&with).join("").contains("Poll"));
+            for post in &mut app.posts {
+                post.poll = None;
+            }
+            assert_eq!(buffer(&mut app, width, 24), with, "{width}");
+        }
+    }
+
+    #[test]
+    fn clicks_below_a_poll_card_hit_the_card_drawn_there() {
+        for width in [80, 110] {
+            for first in [0, 1] {
+                let mut app = on_all(MICRO);
+                let micro = app.selected;
+                app.selected = micro - first;
+                app.offset = app.selected;
+                let buf = buffer(&mut app, width, 24);
+                let screen = rows(&buf);
+                // Every card region lines up with a drawn card.
+                for (rect, target) in &app.hits.as_ref().unwrap().regions {
+                    if let Target::Card(_) = target {
+                        assert_eq!(buf[(rect.x, rect.y)].symbol(), "╭", "{width}");
+                        if rect.bottom() < buf.area.height - 1 {
+                            assert_eq!(buf[(rect.x, rect.bottom() - 1)].symbol(), "╰");
+                        }
+                    }
+                }
+                let (_, poll_y) = find(&buf, "Poll · 732 votes");
+                let next = micro + 1;
+                let next_post = app.view[next];
+                let below = |needle: &str| {
+                    find_all(&buf, needle)
+                        .into_iter()
+                        .find(|&(_, y)| y > poll_y)
+                };
+                // The next card's top border, right below the poll card's
+                // bottom border, opens it, even when that is all that shows.
+                let border = poll_y + 3;
+                if border >= buf.area.height - 1 {
+                    assert_eq!(first, 1, "{width}: off screen only below a card");
+                    continue;
+                }
+                let corner = find_all(&buf, "╭")
+                    .into_iter()
+                    .find(|&(_, y)| y == border)
+                    .unwrap_or_else(|| {
+                        panic!("border at {width}, {first}:\n{}", screen.join("\n"))
+                    });
+                let mut opened = on_all(MICRO);
+                opened.selected = micro - first;
+                opened.offset = opened.selected;
+                buffer(&mut opened, width, 24);
+                click(&mut opened, (corner.0 + 5, border));
+                assert_eq!(opened.shown_index(), Some(next_post), "{width}, {first}");
+                // Its ▲, when that row is drawn.
+                if let Some(up) = find_all(&buf, "▲")
+                    .into_iter()
+                    .find(|&(_, y)| y == border + 1)
+                {
+                    let score = app.posts[next_post].score;
+                    click(&mut app, up);
+                    assert_eq!(app.selected, next, "{width}");
+                    assert_eq!(app.posts[next_post].score, score + 1);
+                    assert_eq!(app.mode, Mode::Feed);
+                } else {
+                    assert_eq!(first, 1, "only clipped with a card above the poll card");
+                }
+                // Its author, when its meta row shows one.
+                let author = app.posts[next_post].author;
+                if let Some(at) = below(&format!("u/{author}")) {
+                    buffer(&mut app, width, 24);
+                    click(&mut app, at);
+                    assert_eq!(app.profile.as_ref().unwrap().author, author);
+                    press(&mut app, KeyCode::Esc);
+                }
+                // Its title opens it.
+                let mut app2 = on_all(MICRO);
+                app2.selected = micro - first;
+                app2.offset = app2.selected;
+                let buf = buffer(&mut app2, width, 24);
+                let title: String = app2.posts[next_post].title.chars().take(12).collect();
+                if let Some(at) = find_all(&buf, &title)
+                    .into_iter()
+                    .find(|&(_, y)| y > poll_y)
+                {
+                    click(&mut app2, at);
+                    let shown = (app2.mode, app2.shown_index());
+                    assert_eq!(shown, (Mode::Post { scroll: 0 }, Some(next_post)));
+                }
+                // The poll card's own row opens it, and its Save label saves it.
+                let mut app3 = on_all(MICRO);
+                app3.selected = micro - first;
+                app3.offset = app3.selected;
+                let buf = buffer(&mut app3, width, 24);
+                let (sx, sy) = find_all(&buf, "☆ Save")
+                    .into_iter()
+                    .find(|&(_, y)| y == poll_y + 1)
+                    .expect("the poll card's Save");
+                click(&mut app3, (sx, sy));
+                assert!(app3.posts[index_of(&app3, MICRO)].saved);
+                assert_eq!((app3.selected, app3.mode), (micro, Mode::Feed));
+                buffer(&mut app3, width, 24);
+                click(&mut app3, find(&buf, "Poll · 732 votes"));
+                assert_eq!(app3.shown_index(), Some(index_of(&app3, MICRO)));
+            }
+        }
+    }
+
+    #[test]
+    fn polls_never_panic_down_to_1x1() {
+        let mut states: Vec<App> = vec![open_poll(MICRO), open_poll(ENROLL), on_all(MICRO)];
+        let mut voted = open_poll(SYDNEY);
+        press(&mut voted, KeyCode::Char('3'));
+        states.push(voted);
+        let mut profile = on_all(MICRO);
+        press(&mut profile, KeyCode::Char('u'));
+        states.push(profile);
+        for mut app in states {
+            let mut sizes: Vec<(u16, u16)> = (1..=40)
+                .flat_map(|w| (1..=12).map(move |h| (w, h)))
+                .collect();
+            sizes.extend([(80, 5), (200, 4), (30, 24), (80, 24), (110, 24)]);
+            for (w, h) in sizes {
+                buffer(&mut app, w, h);
+                for (rect, _) in &app.hits.as_ref().unwrap().regions {
+                    assert!(rect.right() <= w && rect.bottom() <= h, "{w}×{h}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn polls_are_in_the_help_and_the_footer_sets_stay() {
+        let listed = |section: Section, key: &str| {
+            HELP.iter()
+                .filter(|(s, ..)| *s == section)
+                .flat_map(|(_, _, rows)| rows.iter())
+                .any(|(keys, _)| keys.contains(&key))
+        };
+        assert!(listed(Section::Post, "1-9"));
+        assert!(listed(Section::Mouse, "click option"));
+        assert_eq!(help_width() + 4, 67, "the box is still 67 columns");
+        let mut app = open_poll(MICRO);
+        press(&mut app, KeyCode::Char('?'));
+        let mut seen = String::new();
+        for _ in 0..12 {
+            seen.push_str(&rows(&buffer(&mut app, 80, 24)).join("\n"));
+            press(&mut app, KeyCode::PageDown);
+        }
+        for line in [
+            "1-9            vote for that option of an open poll, once",
+            "click option   vote for it in an open poll, like its digit",
+        ] {
+            assert!(seen.contains(line), "{line:?}");
+        }
+        press(&mut app, KeyCode::Esc);
+
+        // The post view's sets are the same with a poll, votable or not,
+        // and still fit 80 columns.
+        let width = |set: &[Hint]| -> usize {
+            set.iter()
+                .map(|(key, what)| key.chars().count() + what.chars().count() + 3)
+                .sum()
+        };
+        let footer = |set: &[Hint]| -> String {
+            set.iter()
+                .map(|(key, what)| format!(" {key} {what} "))
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        };
+        assert_eq!(hints(&app), POST_HINTS);
+        assert_eq!(footer_of(&buffer(&mut app, 80, 24)), footer(POST_HINTS));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(hints(&app), FOCUSED_HINTS);
+        press(&mut app, KeyCode::Char('1'));
+        buffer(&mut app, 80, 24);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(hints(&app), POST_HINTS, "voted");
+        assert_eq!(footer_of(&buffer(&mut app, 80, 24)), footer(POST_HINTS));
+        for set in [POST_HINTS, FOCUSED_HINTS, ACTIVE_FIND_HINTS] {
+            assert!(width(set) <= 80);
+        }
+        assert_eq!(width(POST_HINTS), 79, "unchanged");
+
+        // The poll's glyphs and texts are one cell per char.
+        for text in [
+            "✓",
+            "█",
+            "░",
+            "…",
+            "Poll closed · 1.8k votes · Voted",
+            "[1] ",
+        ] {
+            assert_eq!(Line::raw(text).width(), text.chars().count(), "{text:?}");
+            for ch in text.chars() {
+                assert_eq!(Span::raw(ch.to_string()).width(), 1, "{ch:?}");
+            }
+        }
     }
 }

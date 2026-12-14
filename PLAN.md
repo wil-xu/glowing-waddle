@@ -32,6 +32,11 @@ fix whichever one is wrong. Don't let them drift apart.
   phrase in the comments: it jumps to each comment that mentions it, even
   one hidden under a collapsed reply, and highlights every occurrence (see
   Find in comments).
+- Like a Reddit poll, three seed posts carry one: a few options whose
+  results stay hidden until you vote, once, with a digit or a click on an
+  option; then each option shows a bar and its percentage, with a `✓` on
+  your choice. A closed poll shows its results to everyone and takes no
+  vote (see Polls).
 - Like Reddit and every news reader, it remembers which posts you've opened:
   a read post's title is drawn muted in the feed, so going back from a post
   shows where you left off. `m` marks a post read or unread, and the
@@ -46,8 +51,8 @@ fix whichever one is wrong. Don't let them drift apart.
 - Like Reddit and most keyboard-driven apps, `?` opens a sheet of every key
   binding and what the mouse does, over the screen it was opened from (see
   Help overlay). The footer only has room for some of them.
-- Votes, saves, hidden posts, read posts and group membership survive a
-  restart (see Persistence).
+- Votes, saves, hidden posts, read posts, poll votes and group membership
+  survive a restart (see Persistence).
 - One self-contained binary. No network and no real Workplace data: all
   content is hard-coded, fictional, and safe for work.
 
@@ -55,8 +60,8 @@ fix whichever one is wrong. Don't let them drift apart.
 
 - Fetching real Workplace content (would need auth and APIs, and raises privacy
   concerns).
-- Persisting anything beyond votes, saves, hidden posts, read posts and group
-  membership.
+- Persisting anything beyond votes, saves, hidden posts, read posts, your
+  poll votes and group membership.
   The feed, sort, search, Card/Compact view, selection, scroll, comment focus
   and collapse state, find in comments, an open profile (its tab, selection
   and where it goes back to), the help overlay and the toast start fresh on
@@ -79,6 +84,12 @@ fix whichever one is wrong. Don't let them drift apart.
   `Post::mine`, as `Comment::mine` marks your comments, not the author's
   name (see Persistence). Editing or deleting a post, flair, links and
   images aren't supported either.
+- More of Reddit's polls than voting once on the three seeded ones.
+  Changing or retracting a vote, adding a poll to a post you write (the
+  form has no poll fields, and `Post::yours` has none), creating, closing
+  or reopening a poll, an end time or "N days left", seeing who voted, and
+  polls on comments aren't supported. Poll labels aren't searched as free
+  text, and find in comments doesn't look at them.
 
 ## Build & run
 
@@ -90,8 +101,8 @@ cargo test
 ```
 
 - **State file:** `WORKIT_STATE=/tmp/scratch cargo run` keeps votes, saves,
-  hidden posts, read posts and membership somewhere other than the default
-  (see Persistence).
+  hidden posts, read posts, poll votes and membership somewhere other than
+  the default (see Persistence).
 - **Dependencies:** just `ratatui` (0.30). It re-exports `crossterm` as
   `ratatui::crossterm`, which keeps the backend and the event types on the same
   version.
@@ -160,8 +171,9 @@ with an orange title, which a capture doesn't show:
 ```
 
 **No emoji, on purpose.** Every glyph is a single-width character:
-`◉ ⌕ ✦ ⌂ ↗ ◎ ● ○ ▲ ▼ ▤ ☆ ★ ⊘ ··· ✔ ▦ ≡ ↓ ↑` (`↓ ↑` only in the help and
-the Create a post form: its footer set and its group row, see below).
+`◉ ⌕ ✦ ⌂ ↗ ◎ ● ○ ▲ ▼ ▤ ☆ ★ ⊘ ··· ✔ ▦ ≡ ↓ ↑ ✓ █ ░` (`↓ ↑` only in the help and
+the Create a post form: its footer set and its group row, see below; `✓ █ ░`
+only in a poll's results, see Polls).
 Emoji such as 🔥 or 💬 render two cells
 wide in most terminals, and widely in tmux, which breaks the alignment of the
 bordered cards. Don't add them. Check new symbols too: `☰` (the trigram,
@@ -176,6 +188,10 @@ that change its group, the help already names them so, and spelling them
 `up/down` would have been longer and named the same keys differently in the
 footer and in the help. The form adds no other glyph (its cursor is the
 search box's `▏`, and a test checks its labels one cell per char too).
+A poll's results add `✓` (your choice), `█` and `░` (its bar). `✓` is the
+lighter sibling of the toast's `✔`; `█` and `░` are block elements, in the
+same Unicode width class as the `─` and corners every border already
+uses, rather than emoji. A test checks all three are one cell in ratatui.
 
 The screen is a header (3 rows), a body, and a footer (1 row).
 
@@ -295,6 +311,16 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   `Reply` label stands in for `r reply`; and `?` lists both keys. The
   trade-off: `e` and `D` are found through the labels or `?`.
 
+  The poll digits (`1`-`9`) are in no set either, not even while the open
+  post's poll takes your vote. A votable poll draws `[1]`, `[2]`, ... before
+  its options, naming the digit that votes for each, and a click on a row
+  votes too, as the `Reply` label stands in for `r reply`. `1-4 vote` (10
+  columns) would make the unfocused set 89, so it would cost a hint you
+  can't guess, and a set of its own for votable polls would change under
+  you the moment you vote, and from one post to the next. Once you have
+  voted, or on a closed poll, the digits only toast, so there is nothing
+  to hint. `?` lists `1-9`.
+
   With a find active (the bar closed with Enter on a match) the post view
   shows `n/p match`, `a/z vote comment`, `enter collapse`, `/ edit find`,
   `? help`, `esc clear` (77): the focused set, as a comment is always
@@ -328,7 +354,8 @@ The screen is a header (3 rows), a body, and a footer (1 row).
 ### Post cards
 
 Card height is 2 border rows, plus 1 meta row, the wrapped title, up to 2
-preview rows, and 1 action row. Here is what goes on each row:
+preview rows, 1 poll row on a post with a poll, and 1 action row. Here is
+what goes on each row:
 
 - **Vote column:** `▲` / score / `▼`. An upvoted post shows the arrow and score
   in orange, a downvoted one in periwinkle. Scores of 1,000 or more are
@@ -356,6 +383,16 @@ preview rows, and 1 action row. Here is what goes on each row:
   row, a one-row title and the action row), just enough for the vote
   column's 3 rows, so `▼` sits beside the action row. Every seed post has a
   body, so this only shows on posts you write.
+- **Poll row:** only on a post with a poll, right above the action row:
+  the post view's poll header (see Polls), so `Poll · 732 votes`,
+  `Poll · 1 vote · Voted` or `Poll closed · 1.8k votes`, with `Poll` (or
+  `Poll closed`) white and bold and the rest dim, cut with `…` when it is
+  too wide. Nothing on it is clickable but the card it is part of, which
+  opens the post. `card_height` counts it, so the feed's offset upkeep,
+  scrolling and every card's click regions (the card, `▲`/`▼`, `Save`,
+  `u/<author>`) follow, in the feed and on a profile's Posts tab alike: the
+  Save region is recorded on the action row below it. Cards without a poll
+  are exactly as before, and compact rows don't change.
 - **Action row:** `▤ N Comments   ↗ Share   ☆ Save   ···`. Save becomes an
   orange `★ Saved`.
 - **Search highlighting:** every occurrence of a free-text search term (see
@@ -575,7 +612,9 @@ the post view itself looks the same, read or not. It shows:
 - the meta row, the full title, the full body (newlines kept), and an action
   row with the votes. A post with no body (one of yours can have none) has
   no body rows: one blank row separates the title from the action row, as
-  it separates the title from a body,
+  it separates the title from a body. On a post with a poll, the poll
+  block (see Polls) and one blank row go between the body (or that blank
+  row after the title) and the action row,
 - a rule and "Sort by: Best ▾" (decorative),
 - the comment tree, in pre-order (a comment, then its replies, then its next
   sibling). Each reply level adds a `│ ` guide. Each comment shows its
@@ -713,6 +752,99 @@ comments, `[+]` headers included, are never highlighted by the feed query,
 and highlighting doesn't change the content height or the scroll clamping.
 Comment bodies are highlighted by the find instead (see Find in comments),
 and only by it.
+
+### Polls
+
+Three seed posts carry a poll, like Reddit's: the microservices post
+(Engineering) and the Sydney one (RemoteWork) are open, and open enrollment
+(Announcements) is closed. Rendered at 110×30, the microservices post's poll
+block before `1`:
+
+```
+│ ● w/Hackathon      ││ Poll · 732 votes                                     ││ Biscuit got his own visitor… │
+│ ○ w/Announcements  ││ [1] Merge them into one service                      ││ w/DogsOfTheOffice · 406 com… │
+│ ● w/Foodies        ││ [2] Keep the 14 services                             ││ Unpopular opinion: most of … │
+│ ○ w/DogsOfTheOffice││ [3] Depends on the team                              ││ w/Engineering · 393 comments │
+│ ● w/OncallSurvivors││                                                      ││ New building opens Monday: … │
+│                    ││ ▲ 921 ▼   ▤ 393 Comments   ↗ Share   ☆ Save   ···    ││ w/Announcements · 332 comme… │
+```
+
+and after it:
+
+```
+│ ● w/Hackathon      ││ Poll · 733 votes · Voted                             ││ Biscuit got his own visitor… │
+│ ○ w/Announcements  ││ ✓ Merge them into one service ██████████░░░░░░░  56% ││ w/DogsOfTheOffice · 406 com… │
+│ ● w/Foodies        ││   Keep the 14 services        ██░░░░░░░░░░░░░░░  12% ││ Unpopular opinion: most of … │
+│ ○ w/DogsOfTheOffice││   Depends on the team         █████░░░░░░░░░░░░  32% ││ w/Engineering · 393 comments │
+```
+
+**The block** (`poll_lines` in `ui.rs`) sits between the body (or the
+title, for a post with no body) and the action row, followed by one blank
+row. Its first row is the header: `Poll · N votes` while the poll is open,
+`Poll closed · N votes` once closed, with ` · Voted` appended once you have
+voted (`poll_header`, which a card's poll row uses too). `Poll` or `Poll
+closed` is white and bold, the rest dim. Then one row per option, in
+order:
+
+- **Votable** (open, and you haven't voted, `Poll::votable`): `[k] <label>`,
+  `k` counting from 1, `[k]` orange and bold, the label white. No counts,
+  bars or percentages: the results stay hidden until you vote.
+- **Results** (you voted, or it is closed): `✓` (orange) on your choice and
+  a blank on the others, the label padded to the longest label, a bar,
+  and the percentage right-aligned in ` 100%`'s five columns. Your choice's
+  label and percentage are white and bold and its bar orange; the others'
+  labels are grey, their bars and percentages dim. The bar's empty part is
+  `░` in the border color. A closed poll you never voted on marks nothing.
+
+**Counts and percentages.** A poll's total is the sum of its options'
+votes (`Poll::total`). It reads `1 vote` for one and `N votes` otherwise,
+`N` short like a comment count (`compact`: `732`, `1.8k`). An option's
+percentage is `(100 × votes + total / 2) / total` in integer arithmetic,
+rounded half up (412 of 732 is `56%`, 1 of 3 is `33%`), and `0%` with no
+votes at all (`Poll::percent`, in `u64` so it can't overflow). Percentages
+aren't adjusted to add up to 100: three equal options show `33%` each. A
+bar of `B` cells fills `(B × votes + total / 2) / total` of them.
+
+**Narrow widths.** No row is ever wider than the post view's text area:
+
+- `✓ ` takes 2 columns and the percentage 5. The label column and the bar
+  share the rest, with a blank between them. The label column is as wide
+  as the longest label and the bar takes what is left, up to
+  `POLL_BAR_MAX` = 20, so it stays a bar on a wide terminal.
+- With less room than the longest label plus a bar of `POLL_BAR_MIN` = 4,
+  the bar shrinks to 4 and the label column takes the rest, cutting a
+  longer label with `…`, as long as that leaves it `POLL_LABEL_MIN` = 12
+  columns. Below that the bar goes: the label (cut with `…`) and the
+  percentage are left. Under 7 columns the row is just cut.
+- A votable row, and the header, are cut with `…` when they don't fit.
+
+The block is part of the post view's lines, so the scroll clamp, the
+reveal of a focused comment and the comment headers', `Reply`, `Edit` and
+`Delete` regions are worked out as before, below it, and the poll scrolls
+with the rest. A post without a poll draws exactly as before.
+
+**Voting.** In the post view, focused comment or not and a find active or
+not, the digit `k` votes for option `k` of the open post's poll
+(`App::vote_poll`): that option's count goes up by 1, it becomes your
+choice, and the toast reads `Vote recorded`. The poll then shows its
+results. A left click on an option's row of a votable poll does the same
+(see Mouse). After that:
+
+- a digit naming no option (`0`, `5` on a four-option poll), or a digit on
+  a post with no poll, does nothing, as it always did;
+- on a closed poll every option's digit toasts `This poll is closed` and
+  changes nothing. A closed poll says so first, voted on or not (one you
+  voted on before it closed can only come from the state file);
+- once you have voted, every option's digit toasts `You already voted` and
+  changes nothing. A vote can't be changed or taken back.
+
+A poll vote doesn't change the post's score, its vote, its read state, the
+focus, the find or the feed's order (nothing is rebuilt). The digits keep
+their other meanings: `1`-`4` still set the sort in the feed, digits do
+nothing in a profile, are typed in search mode, the composer, the find bar
+and the Create a post form, are swallowed while the help is open, and
+just cancel while `D` asks. Your choice and its extra vote are saved (see
+Persistence); whether a poll is closed is the seed's.
 
 ### Find in comments (`/`)
 
@@ -1079,7 +1211,7 @@ right after `?` on the frontpage:
 │                    │   Tab            next sort                                      │cements · 332 comme… │
 │                    │   [/]            previous / next feed                           │─────────────────────╯
 │                    │   /              search, editing a kept search                  │
-╰────────────────────╰──────────────────────────────────────────────────── 1-18 of 112 ╯
+╰────────────────────╰──────────────────────────────────────────────────── 1-18 of 114 ╯
  j/k scroll  g/G top/bottom  ?/esc close
 ```
 
@@ -1098,7 +1230,9 @@ right after `?` on the frontpage:
   a profile's tab, and Create a post lists `type`, `↓/↑`, `Tab, Shift-Tab`,
   `Backspace`, `enter` and `esc`. Post view lists `e` (`edit your focused
   comment`) and `D` (`delete your focused comment, y to confirm`), and
-  Mouse `click Edit` and `click Delete`. None of the new rows is wider than
+  Mouse `click Edit` and `click Delete`. Post view lists `1-9` (`vote for
+  that option of an open poll, once`), and Mouse `click option` (`vote for
+  it in an open poll, like its digit`). None of the new rows is wider than
   the old widest, so the box is still 67 columns.
 - **Order.** The section for the mode it was opened from comes first (Feed,
   Post view or Profile; a post opened from a profile is the post view),
@@ -1121,8 +1255,8 @@ right after `?` on the frontpage:
   it to the content height and writes it back on every frame, as in the post
   view, so `G` then `k` moves at once, and after a resize the scroll fits the
   new box: never past the last line, and none at all when everything fits. When there is more than fits, the bottom border
-  shows the lines in view, `1-18 of 112` at 80×24. The 112 lines fit whole
-  from 118 rows.
+  shows the lines in view, `1-18 of 114` at 80×24. The 114 lines fit whole
+  from 120 rows.
 - **Modal.** The help sits on top of the mode and leaves it alone. Closing
   it returns to exactly the screen it was opened from: mode, feed, sort,
   kept search, selection, `offset`, view, post scroll, focus and collapse,
@@ -1155,7 +1289,11 @@ struct Post    { group: usize, author: &'static str,
                  title: Cow<'static, str>, body: Cow<'static, str>,
                  flair: Option<&str>, score, hours_ago, comment_count: u32,
                  comments: Vec<Comment>, vote: Vote, saved: bool,
-                 hidden: bool, read: bool, mine: bool }
+                 hidden: bool, read: bool, mine: bool,
+                 poll: Option<Poll> }
+struct Poll    { options: Vec<PollOption>, closed: bool,
+                 choice: Option<usize> }
+struct PollOption { label: &'static str, votes: u32 }
 enum Vote { Up, None /* default */, Down }
 ```
 
@@ -1275,6 +1413,17 @@ enum Vote { Up, None /* default */, Down }
   under it, out of the state file, rather than the author's name, so a seed
   post by someone called `you` is still saved. It changes nothing else
   except New's tie-break (see Sorts).
+- **Polls.** `poll` is `None` on every post but three seed posts, and on
+  every post you write (`Post::yours` sets it to `None`, and seed literals
+  get it from `Default`). Each option has a `label` and a `votes` count,
+  in the order they are listed; the seed's counts never include you.
+  `closed` is fixed by the seed. `choice` is your vote, an index into
+  `options`, `None` in the seed: voting sets it and adds 1 to that
+  option's `votes`, so the count on screen includes you, and it is never
+  cleared or moved. Labels stay `&'static str`: only seed posts have
+  polls. `Poll::new(&[(label, votes), …])` builds an open one and
+  `.closed()` closes it; `total`, `votable` (open, no choice) and
+  `percent` (see Polls) are the arithmetic everything else uses.
 - **Comments are built with `c(…)`** (and `.with(replies)`), which sets
   `vote` to `Vote::None` and `mine`, `edited` and `deleted` to false, and
   keeps the seed as readable as before. The tests use the same helpers.
@@ -1288,7 +1437,8 @@ enum Vote { Up, None /* default */, Down }
   feed, but not in Home. `J` on a group's feed joins or leaves it.
 - **Posts:** 24, built as `Post { …, ..Default::default() }` literals. Every
   name in the seed data is invented. None starts saved, hidden, read or
-  `mine`. Yours are appended after them while running.
+  `mine`. Three have a poll (two open, one closed), none voted on. Yours
+  are appended after them while running.
 - **`hidden`** decides which feeds list the post (see Feeds) and keeps it out
   of Trending today. Its score, votes, comments and save work as usual while
   it is hidden.
@@ -1300,7 +1450,7 @@ enum Vote { Up, None /* default */, Down }
 
 | Field | Meaning |
 |---|---|
-| `groups`, `posts` | seed data, with the state file applied by `main` before the first frame. `posts` is mutated in place by votes, saves, hides, reads (opening a post, `m`), the comments you write (inserted into `comments`, and `comment_count` + 1), your edits (a new `body`, `edited`) and deletes (a comment removed with `comment_count` down as many, or turned into a stub), and grows by the posts you write (appended, so no index changes); `groups[g].joined` by `J` |
+| `groups`, `posts` | seed data, with the state file applied by `main` before the first frame. `posts` is mutated in place by votes, saves, hides, reads (opening a post, `m`), the comments you write (inserted into `comments`, and `comment_count` + 1), your edits (a new `body`, `edited`) and deletes (a comment removed with `comment_count` down as many, or turned into a stub), and your poll votes (an option's `votes` + 1 and the poll's `choice`), and grows by the posts you write (appended, so no index changes); `groups[g].joined` by `J` |
 | `view: Vec<usize>` | indices into `posts` after feed filter, search and sort. Changed only by a rebuild, except that `h` removes the card it takes out of the feed (see Selection behavior). Marking a post read or unread never changes it |
 | `selected` | index into `view` |
 | `offset` | first card (or compact row) drawn. Maintained by the renderer (see Scrolling) |
@@ -1309,7 +1459,7 @@ enum Vote { Up, None /* default */, Down }
 | `feed: Feed` | `Home`, `Popular`, `All`, `Saved`, `Hidden`, `Group(usize)`. Set to the post's group by posting |
 | `mode: Mode` | `Feed`, `Search`, `Profile` (a profile, see `profile`), `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open, answering or, with `editing` set, editing; `scroll` is the shrunk viewport's, which a submit or a save carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to), `Create` (the Create a post form in place of the feed column; the feed underneath is left alone, so Esc returns to it as it was). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft` (and whether it edits in `editing`, so `Mode::Compose` keeps its shape), the `D` question in `deleting`, the find in `find`, the form in `form`, the profile in `profile`. The post the post view shows is `shown_index()`: `profile.open` when set, else `view[selected]` |
 | `query: String` | search text, raw as typed. Kept after leaving search mode with Enter. Cleared by posting |
-| `search: Query` | `query` parsed into free-text terms and filters (`groups`, `authors`, `flairs` and `states`, the `is:` values). Re-parsed on every rebuild of `view`, and used both to filter and to highlight |
+| `search: Query` | `query` parsed into free-text terms and filters (`groups`, `authors`, `flairs` and `states`, the `is:` values: `read`, `unread` and `poll` match). Re-parsed on every rebuild of `view`, and used both to filter and to highlight |
 | `help: Option<Help>` | the `?` overlay: `None` when closed (at startup), else `Help { scroll: u16 }`. While it is open, keys and clicks go to it and `mode` is left as it was. `scroll` is clamped by the renderer. Not saved |
 | `hits: Option<Hits>` | where the most recent frame drew each clickable thing, written by the renderer on every frame. `None` until the first frame (see Mouse). A submit and a delete empty its regions |
 | `draft: String` | the composer's text, raw as typed, at most 500 chars. Emptied when the composer opens to answer, set to the comment's body when it opens to edit, and emptied on Esc and on a submit or save. Only used in `Mode::Compose`. What it answers, or edits, is `thread.focus`, which can't change while the composer is open |
@@ -1380,20 +1530,24 @@ current feed and sort, and the view updates on every keystroke.
   (the prefix in any case) is a filter. `w/<v>` keeps posts whose group name
   starts with `<v>`, `u/<v>` those whose author does, and `flair:<v>` those
   whose flair does (a post with no flair never matches). `is:read` keeps the
-  posts you've read and `is:unread` the others. Unlike the other three, an
+  posts you've read, `is:unread` the others, and `is:poll` the posts with a
+  poll, open or closed, voted on or not. Unlike the other three, an
   `is:` value is a whole word, not a prefix: any other value (`is:saved`,
-  `is:re`, `is:foo`) matches no post, as a filter that asks for something
-  that doesn't exist should. Values compare case-insensitively (`IS:Unread`)
-  and may be quoted: `flair:"looking for"`, `is:"read"`. A filter with an
+  `is:re`, `is:pol`, `is:foo`) matches no post, as a filter that asks for
+  something that doesn't exist should. Values compare case-insensitively
+  (`IS:Unread`, `IS:Poll`) and may be quoted: `flair:"looking for"`,
+  `is:"read"`, `is:"poll"`. A filter with an
   empty or whitespace-only value (`w/`, `flair:""`, `flair:" "`, `is:`,
   `is:""`) is ignored, so typing `w/` or `is:` doesn't empty the feed. A term
   that starts with a quote is always free text: `"w/eng"` and `"is:read"`
   are phrases.
 - **Combining:** filters of the same kind are ORed (`w/eng w/food`,
-  `is:read is:unread`), and different kinds are ANDed (`is:unread w/eng`).
-  Every free-text term must also match.
+  `is:read is:unread`, `is:read is:poll`), and different kinds are ANDed
+  (`is:unread w/eng`, `is:poll w/eng`). Every free-text term must also
+  match.
 - **Free text:** each term is a case-insensitive substring of the title,
-  body, author or group name. Whitespace runs count as one space, in both
+  body, author or group name. Poll labels aren't searched, just as
+  comments aren't. Whitespace runs count as one space, in both
   the term and the text, so a phrase matches across a newline in a body.
 - **No terms:** a query with no effective terms (blank, spaces only, or only
   ignored phrases and filters) matches every post in the feed, highlights
@@ -1407,7 +1561,8 @@ current feed and sort, and the view updates on every keystroke.
 - **Find in comments** reuses all of this: `Query::phrase` makes the bar's
   text one folded free-text term, `Query::found_in` tells whether a comment
   body contains it, and `Query::highlights` and `highlight_rows` light it up
-  in the bodies (see Find in comments).
+  in the bodies (see Find in comments). It only looks at comment bodies,
+  so it never matches a poll label.
 - **Rendering:** `highlight_rows` in `ui.rs` walks the original text
   alongside the rows `wrap` made from it. `wrap` only drops whitespace and
   joins a row's words with one space, which stands for the whitespace run it
@@ -1475,6 +1630,10 @@ current feed and sort, and the view updates on every keystroke.
   the cursor would lose your place.
 - **Comment votes follow the same rules.** Posts and comments share one
   function for the arithmetic, and comments are never reordered.
+- **Poll votes touch nothing else.** A vote in a poll changes only that
+  poll: not the post's score or vote, not its read state, and not `view`,
+  `selected` or `offset`. `is:poll` doesn't depend on votes, so no kept
+  search can lose the post over one.
 - **A profile never touches the feed.** Opening one, everything done in it
   and in a post opened from it, and going back leave `feed`, `sort`, the
   kept search, `view`, `selected` and `offset` exactly as they were: a post
@@ -1546,7 +1705,8 @@ Persistence).
 | `D` | — | delete the focused comment, one of yours, after `Delete this comment? (y/n)`. Someone else's: the toast `You can only delete your own comments`; a stub: `This comment was deleted`; none focused: nothing |
 | `y` | — | while `D` asks, delete; otherwise nothing. While `D` asks, every other key just cancels (Ctrl-C still quits) |
 | `Enter` | open post, marking it read (does nothing in an empty feed) | collapse / expand the focused comment (nothing with none focused) |
-| `1`-`4` / `Tab` | set / cycle sort | — |
+| `1`-`4` / `Tab` | set / cycle sort | `Tab`: —. The digits vote in a poll (next row) |
+| `1`-`9` | `1`-`4` as above; the others nothing | vote for option `k` of the open post's poll, focused comment or not, a find active or not: its count + 1, your choice set, the toast `Vote recorded` (see Polls). A closed poll: the toast `This poll is closed`; already voted: `You already voted`; neither changes anything. No such option (and `0`), or no poll: nothing |
 | `[` / `]` | prev / next feed | — |
 | `/` | enter search mode, editing any kept query | open the find bar, with an active find's text |
 | `Esc` | clear a kept search. Otherwise nothing, so it never quits | clear an active find; else unfocus the comment; else back to feed (to the profile for a post opened from one) |
@@ -1580,7 +1740,7 @@ on a card's action row stays decorative.
 | `?` | open the help |
 | `Esc`, `q`, `Backspace` | go back to where the profile was opened from (`q` never quits here) |
 | Ctrl-C | quit, as everywhere |
-| anything else | nothing: `u`, `h`, `J`, `1`-`4`, `Tab`, `[`, `]`, `/`, `r`, `n`, `p`, `e`, `D`, `y` and Space included |
+| anything else | nothing: `u`, `h`, `J`, the digits, `Tab`, `[`, `]`, `/`, `r`, `n`, `p`, `e`, `D`, `y` and Space included |
 
 In an empty tab, `Enter`, `a`, `z`, `s`, `m` and `c` do nothing. A post
 opened from a profile takes the post view's keys above, with "back to feed"
@@ -1704,6 +1864,7 @@ focus, collapse, reply or scroll. `handles_mouse` is that rule, and
 | a comment's `Reply` label, exactly its 5 cells | not drawn | focus that comment and open the composer for it, in one click, like `r`. On the focused comment it just opens the composer |
 | the `Edit` label on one of your comments, exactly its 4 cells | not drawn | focus that comment and open the composer to edit it, like `e` |
 | the `Delete` label on one of your comments, exactly its 6 cells | not drawn | focus that comment and ask `Delete this comment? (y/n)`, like `D` |
+| an option's row of a votable poll (`[k] <label>`), exactly its drawn cells | not drawn | vote for that option, like its digit `k`. Once the results show (you voted, or the poll is closed), the rows aren't clickable |
 | the wheel, anywhere | select the next / previous card or row, like `j` / `k` | scroll 3 lines, clamped like `j` / `k` |
 
 In a profile:
@@ -1730,7 +1891,8 @@ horizontal scroll) are ignored here too, and cause no redraw.
 row, every border outside a card, the logo, the user and karma, the sidebar
 apart from "Create Post" (the group feeds' Join button included, which
 stays unclickable: `J` toggles it) and the footer. In the post view only comment
-headers and the `Reply`, `Edit` and `Delete` labels are clickable: bodies,
+headers, the `Reply`, `Edit` and `Delete` labels and a votable poll's option
+rows are clickable: the poll's header and result rows, bodies,
 the rest of the action rows (the arrows, the blanks and `Share`, which
 stays decorative), a stub's `[deleted]` row, the post itself, the nav and
 the search box do nothing. The nav isn't drawn below 70 columns, and then
@@ -1752,7 +1914,9 @@ drawing order, and `max_scroll`, the scroll clamp of what the wheel scrolls
 `view`, or into a profile's Posts on a profile (a compact row records the
 first three), `Sort(Sort)`, `Density` (the view switch), `Feed(Feed)`,
 `Search`, `Comment(CommentPath)`, `Reply(CommentPath)`, `Edit(CommentPath)`,
-`Delete(CommentPath)` (the labels on your comments' action rows), `Tab(ProfileTab)`
+`Delete(CommentPath)` (the labels on your comments' action rows),
+`PollOption(post, option)` (a votable poll's option row, by index into
+`posts` and into its options), `Tab(ProfileTab)`
 (a profile's tab label), `Entry(i)` (a comment entry, by index into the
 Comments tab's list), `CreatePost` (the sidebar's button) or `Help` (the
 help's box). A click takes the last region containing the cell,
@@ -1793,9 +1957,17 @@ recorded after the card or row, win over it.
   to the text area at narrow widths, none when cut off, in the post view
   only, and only on your comments that aren't stubs (a stub has no action
   row, so no `Reply` either).
+- `PollOption` is recorded only on the option rows of a poll that takes
+  your vote, only in the post view itself: unlike `Reply`, never while the
+  composer or the find bar is open. It covers exactly the cells the row
+  draws, from the text area's left edge (`poll_lines` returns each row's
+  width, already cut to the area), clipped like every row: none when the
+  row is scrolled off or the area has no width. The header and the result
+  rows record nothing, so once you vote the next frame has no option
+  regions.
 - `on_mouse` decides what a target does from the mode: card, author, sort,
   view switch, nav, search and `CreatePost` targets only act in the feed,
-  `Comment`, `Reply`, `Edit` and `Delete` only in the post view (a find
+  `Comment`, `Reply`, `Edit`, `Delete` and `PollOption` only in the post view (a find
   active or not: it stays active), `Tab`, `Entry` and the card targets in a profile
   (`on_profile_click`, the card targets only on Posts and `Entry` only on
   Comments), and nothing in search mode, the composer, the find bar or the
@@ -1806,7 +1978,9 @@ recorded after the card or row, win over it.
   profile's list, a region from the profile's other tab, or a comment
   hidden under a collapsed ancestor, so a stale region can't break the
   focus invariants; `Edit` and `Delete` also need the comment to be yours
-  and not a stub. A submit
+  and not a stub, and `PollOption` needs its post to be the one shown and
+  its poll to still take your vote (a click on a region left from before a
+  vote does nothing, not even toast). A submit
   shifts paths (see Data model), so it drops the last frame's regions
   rather than leave any that name a path from before the insert, and a
   delete does the same.
@@ -1838,8 +2012,8 @@ debug build at that size.
 ## Persistence (`src/state.rs`)
 
 Your vote on each post and on each comment, each post's `saved`, `hidden`
-and `read` flags and each group's `joined` flag are kept in a small text file
-between runs. Nothing else is: every run starts on Home, Hot, at the top,
+and `read` flags, your vote in each poll and each group's `joined` flag are
+kept in a small text file between runs. Nothing else is: every run starts on Home, Hot, at the top,
 with no query, focus, collapse or toast, the help and the form closed, no
 profile open, and with the seed's posts and comment trees. Profiles add
 nothing to the file and don't change its format or version: a vote, save
@@ -1893,14 +2067,17 @@ path `items` finds for that key then.
 
 **What is stored.** Only differences from the seed: a group whose `joined`
 differs from the seed's (both joining an unjoined group and leaving a joined
-one), each saved post, each hidden post, each read post, and each post or
-comment with a vote. The seed has no votes, saves, hidden or read posts (a
-test checks it). An entry you undo (vote again, unsave, unhide, mark unread,
+one), each saved post, each hidden post, each read post, each post whose
+poll you voted on, and each post or comment with a vote. The seed has no
+votes, saves, hidden or read posts, and no poll votes (tests check it). An entry you undo (vote again, unsave, unhide, mark unread,
 re-join) isn't written by the next save, so it doesn't come back. Scores are
 not stored: a post's or comment's `score` already includes your vote, so the
 file keeps the vote and loading applies it to the seed score with `cast`'s
 arithmetic. An upvoted post comes back at
-seed + 1, and `a` clears it back to the seed score.
+seed + 1, and `a` clears it back to the seed score. Poll counts aren't
+stored either: the file keeps the label of the option you chose, and
+loading adds 1 to that option's seed count and sets your choice. A poll
+vote can't be undone, so its record stays in every later save.
 
 **Keys.** The seed keeps changing, so indices and `CommentPath`s can't be
 keys. Every key is built from content instead:
@@ -1928,8 +2105,8 @@ every key in the real seed is unique, so this only matters if a duplicate is
 added.
 
 **Format.** UTF-8 text. The first line is the version, `workit-state 1`,
-`workit-state 2` or `workit-state 3` (see Versions). Every other line is one
-record: tab-separated fields, ending in a newline. In each field, `\` is
+`workit-state 2`, `workit-state 3` or `workit-state 4` (see Versions).
+Every other line is one record: tab-separated fields, ending in a newline. In each field, `\` is
 written `\\`, a tab `\t`, a newline `\n` and a carriage return `\r`, and
 everything else as is (`=` and non-ASCII included), so any string
 round-trips. The records, in seed order:
@@ -1947,12 +2124,15 @@ saved	OfficeLife	priya_r	PSA: the espresso machine on floor 3 is FIXED
 - `saved`, then the post's key (3 fields).
 - `hidden`, then the post's key (3 fields). Only in a `workit-state 2` or
   `workit-state 3` file.
-- `read`, then the post's key (3 fields). Only in a `workit-state 3` file.
+- `read`, then the post's key (3 fields). Only in a `workit-state 3` or
+  `workit-state 4` file.
+- `poll`, then the post's key (3 fields), then the label of the option you
+  voted for: 5 fields in all. Only in a `workit-state 4` file.
 - `vote`, `up` or `down`, then the key of a post (3 fields) or a comment
   (3 + 2 per level).
 
-A post's records come in the order `saved`, `hidden`, `read`, then its
-`vote`, followed by its comments' votes. With a hidden post the same file
+A post's records come in the order `saved`, `hidden`, `read`, `poll`, then
+its `vote`, followed by its comments' votes. With a hidden post the same file
 reads:
 
 ```
@@ -1979,31 +2159,65 @@ hidden	OfficeLife	priya_r	PSA: the espresso machine on floor 3 is FIXED
 read	OfficeLife	priya_r	PSA: the espresso machine on floor 3 is FIXED
 ```
 
+And after opening the microservices post and pressing `1` in its poll:
+
+```
+workit-state 4
+group	left	Engineering
+group	joined	Announcements
+read	Engineering	dana_k	We deleted 40k lines of dead code and the build got 30% faster
+vote	up	Engineering	dana_k	We deleted 40k lines of dead code and the build got 30% faster
+vote	down	Engineering	dana_k	We deleted 40k lines of dead code and the build got 30% faster	lin_tran	212 diffs?! Who reviewed all of these, and are they okay?	oz_reviewer	I have seen things you people wouldn't believe.
+saved	OfficeLife	priya_r	PSA: the espresso machine on floor 3 is FIXED
+hidden	OfficeLife	priya_r	PSA: the espresso machine on floor 3 is FIXED
+read	OfficeLife	priya_r	PSA: the espresso machine on floor 3 is FIXED
+read	Engineering	grumpy_staff_eng	Unpopular opinion: most of our microservices should be one service
+poll	Engineering	grumpy_staff_eng	Unpopular opinion: most of our microservices should be one service	Merge them into one service
+```
+
 **Versions.** An older build refuses any version line it doesn't know and
 leaves the file alone, but within a version it does accept it skips a
 record kind it doesn't know as malformed, and then drops it on its next save.
 A build from before hiding reads only `workit-state 1`; one from after hiding
-but before reading reads `workit-state 1` and `2`. So that neither can ever
-silently delete what it doesn't understand, a save writes the oldest version
-that knows every record it writes:
+but before reading reads `workit-state 1` and `2`; one from after reading
+but before polls reads `1` to `3`. So that none of them can ever silently
+delete what it doesn't understand, a save writes the oldest version that
+knows every record it writes:
 
-- `workit-state 3` when it writes at least one `read` record,
+- `workit-state 4` when it writes at least one `poll` record,
+- otherwise `workit-state 3` when it writes at least one `read` record,
 - otherwise `workit-state 2` when it writes at least one `hidden` record,
 - otherwise `workit-state 1`.
+
+With no poll vote, a save is byte for byte what it was before polls,
+version line included.
 
 An older build then refuses a file with records it would drop, while someone
 who never reads (or hides) a post can still go back to it. Marking every read
 post unread brings the file back to `workit-state 2` (with a hidden post
 left) or `workit-state 1` on the next save, as unhiding the last hidden post
-brings a `workit-state 2` file back to `1`. All three versions load. They
-differ only in the kinds they know: `hidden` is known in versions 2 and 3,
-`read` only in version 3. A `hidden` line in a `workit-state 1` file, or a
-`read` line in a `workit-state 1` or `workit-state 2` file, is malformed
-(skipped, counted and reported like any bad line, and dropped by the next
-save). A `workit-state 1` or `workit-state 2` file from before reading loads
+brings a `workit-state 2` file back to `1`. A poll vote can't be undone,
+so a file only leaves `workit-state 4` when its `poll` records stop
+matching (a renamed option, say) and are dropped. All four versions load.
+They differ only in the kinds they know: `hidden` is known in versions 2
+to 4, `read` in versions 3 and 4, `poll` only in version 4. A `hidden`
+line in a `workit-state 1` file, a `read` line in a `workit-state 1` or
+`workit-state 2` file, or a `poll` line in a `workit-state 1`, `2` or `3`
+file, is malformed (skipped, counted and reported like any bad line, and
+dropped by the next save). A `workit-state 1` or `workit-state 2` file from before reading loads
 exactly as before, and is written back byte for byte when the run reads no
 post and changes nothing. Since opening a post now writes a `read` record,
-the first run that opens one moves the file to `workit-state 3`.
+the first run that opens one moves the file to `workit-state 3`, and the
+first that votes in a poll to `workit-state 4`.
+
+**Loading a `poll` record** sets your choice in that post's poll and adds
+1 to the option with that label, open or closed: the vote was cast while
+the poll was open. A record whose post has no poll, or whose label is not
+one of its options (labels compare exactly), matches nothing and is
+dropped, as an unknown key is, without counting as malformed. Only the
+first `poll` record that applies to a post counts: a repeated or second
+one for the same post is dropped, so a count never goes up twice, and the
+next save writes the one that counted.
 
 **Location.** `$WORKIT_STATE` if it is set and non-empty, used as given.
 Otherwise `$XDG_STATE_HOME/workit/state` when `XDG_STATE_HOME` is an absolute
@@ -2046,13 +2260,15 @@ each writes what it saw, and the last one to quit wins.
   error, below.
 - A malformed line (a bad escape, an unknown record kind or value, the wrong
   number of fields, invalid UTF-8, a `hidden` record in a `workit-state 1`
-  file, a `read` record in a `workit-state 1` or `2` file) is skipped and
-  the rest still loads. Blank lines are ignored. A record
+  file, a `read` record in a `workit-state 1` or `2` file, a `poll` record
+  in a `workit-state 1`, `2` or `3` file) is skipped and the rest still
+  loads. Blank lines are ignored. A record
   repeated in the file sets the same state again, so a vote isn't toggled off.
   The next save drops the bad lines.
-- A file whose first line isn't exactly `workit-state 1`, `workit-state 2` or
-  `workit-state 3` (empty, garbage, binary, a future `workit-state 4`) loads
-  nothing and is never overwritten. The message names all three.
+- A file whose first line isn't exactly `workit-state 1`, `workit-state 2`,
+  `workit-state 3` or `workit-state 4` (empty, garbage, binary, a future
+  `workit-state 5`) loads nothing and is never overwritten. The message
+  names all four.
 - A read error other than a missing file (permissions, not a regular file,
   over 1 MiB) loads nothing, and that run doesn't save, so a file it couldn't
   read is never replaced.
@@ -2084,21 +2300,24 @@ workit/
                 comment and shifting the paths), editing and deleting your
                 comments (the prompt, stubs, closing the gap, the focus
                 rule, following the profile and the find), find in comments (matching,
-                typing, showing a match, `n`/`p` between matches), key handling (the help's keys
+                typing, showing a match, `n`/`p` between matches), voting in
+                polls (the digits, the option click, `is:poll`), key handling (the help's keys
                 included), mouse handling (hit-testing the click regions). No
                 rendering
-    data.rs     seed groups, posts, comments; `Post::yours`, `Comment::yours`,
-                `Comment::editable`, `YOU`, and the 500-, 300- and 2000-char
+    data.rs     seed groups, posts, comments and the three polls; `Post::yours`,
+                `Comment::yours`, `Comment::editable`, `Poll` (`total`,
+                `votable`, `percent`), `YOU`, and the 500-, 300- and 2000-char
                 limits
     state.rs    the state file: content keys (never for your posts or
                 comments), format
-                and its three versions, loading, atomic saving, path selection
+                and its four versions, loading, atomic saving, path selection
     ui.rs       all rendering (cards and compact rows, read titles muted, the
                 view switch, the sidebar's Create Post button, the Create a
                 post form, the profile screen and its About box, the
                 composer (answering or editing), the `edited` marker,
                 `[deleted]` stubs, the `Edit`/`Delete` labels, the delete
-                prompt, the find bar and its highlights,
+                prompt, the find bar and its highlights, the poll block and
+                a card's poll row,
                 the help overlay and its table, the footer's hint sets),
                 including offset upkeep, post-view and help scroll clamping,
                 revealing the focused comment and recording the click regions
@@ -2106,9 +2325,9 @@ workit/
 
 ## Testing
 
-323 unit tests, run with `cargo test`:
+352 unit tests, run with `cargo test`:
 
-- **`app.rs`** (146), on small custom data sets and the seed:
+- **`app.rs`** (155), on small custom data sets and the seed:
   - Home hides unjoined groups, and Popular hides low scores.
   - The exact order for each sort.
   - Feed cycling wraps in both directions, with Saved and then Hidden between
@@ -2446,7 +2665,33 @@ workit/
       (and `y` in the post view with nothing asked), typed in search mode,
       the composer (answering and editing), the find bar and the form,
       and swallowed by the help.
-- **`ui.rs`** (137), rendering into a `TestBackend`:
+  - Polls, on the seed:
+    - Exactly the three polls, their labels, counts and closed state, with
+      no choice, and `Post::yours` with none.
+    - A digit voting: the count + 1, the choice, `Vote recorded`, the
+      results showing; then every digit `You already voted`, nothing
+      changed; the score, vote, read state (and `m`'s), `view`,
+      `selected`, the feed and the sort unchanged, going back included.
+    - Voting with a comment focused (the focus and the comments untouched)
+      and with a find active (kept).
+    - A closed poll toasting `This poll is closed` for each option, nothing
+      changed; `0`, `5`, `6`, `9` on a four-option poll and every digit on
+      a post with no poll doing nothing, no toast.
+    - Digits in every other mode: sorting in the feed with a poll post
+      selected, nothing in its author's profile, typed in search mode, the
+      composer, the find bar and the form, swallowed by the help, and only
+      cancelling while `D` asks (the next one votes); no poll changed.
+    - `PollOption` targets voting like the digit, and doing nothing from
+      another post, after the vote (a stale region), on a closed poll, in
+      the feed and in a profile.
+    - `is:poll`, `IS:Poll`, `is:POLL`, `is:"poll"` and an unclosed
+      `Is:"pOll` listing the three posts, `is:pol`, `is:polls`,
+      `is:" poll"` and `"is:poll"` nothing; `is:read is:poll` ORed;
+      `is:poll w/eng`, `w/remote IS:POLL`, `is:poll u/benefits` and
+      `is:poll sydney` ANDed; no highlight on the value.
+    - Poll labels matching no free-text search, and the find in comments
+      finding none.
+- **`ui.rs`** (150), rendering into a `TestBackend`:
   - The helpers `compact`, `age`, `wrap` and `truncate`.
   - The frontpage contents.
   - Sidebars hidden at narrow widths.
@@ -2660,7 +2905,8 @@ workit/
     - Each scrolling key, clamped at both ends; `G` storing `u16::MAX` and
       the renderer clamping it so the last row (`Ctrl-C`) is the box's last;
       `G` then `k` moving at once; the feed never moving. (The help is now
-      112 lines, so the whole-help checks use 200×120 and 80×120.)
+      114 lines, so the whole-help checks use 200×120 and 80×120, where it
+      just fits.)
     - The wheel scrolling 3 lines from inside the box and from anywhere
       else, clamped at both ends, in the feed and the post view, the post's
       own scroll untouched.
@@ -2891,13 +3137,64 @@ workit/
       every `Edit` and `Delete` region inside the viewport and the text
       area, its cells spelling the visible part of its label, and every
       whole label drawn having a region.
+  - Polls, on the seed:
+    - `1 vote`, `N votes` and `1.8k votes`; percentages rounding half up
+      (412 of 732 is 56, 1 of 3 is 33, 2 of 3 is 67, 1 of 8 is 13), 0 with
+      no votes, no overflow at `u32::MAX`, and three thirds adding up to
+      99; the headers `Poll · 732 votes`, `Poll · 0 votes`,
+      `Poll closed · 1.8k votes` and `Poll · 1 vote · Voted`.
+    - At 80×24 and 110×24, a votable poll right after the body and a blank
+      row: the header, `[1]`…`[3]` rows (`[k]` orange and bold), a blank
+      row, the action row, and no `%`, bar, `✓` or `Voted` on screen.
+    - After `1` at 80×24 and 110×24, the exact result rows (the `✓` orange,
+      the label white, the others grey, the bars and ` 56%` / ` 12%` /
+      ` 32%`), one `✓`, the toast, and no option region.
+    - The closed poll's results (`64%`, `36%`, a bar, no `✓`) and its toast;
+      the Sydney poll after `2`: a full bar and `100%`, three `0%`.
+    - `poll_lines` at every width from 0 to 200 for a votable, a voted, a
+      closed and a no-votes poll: no row wider than the width, the header
+      and a votable row cut with `…`, every result row ending in `%` from 7
+      columns, the bar as wide as the room allows up to 20, then 4 with
+      labels cut, then gone; no clickable rows once results show.
+    - At 110, 80 and 60 columns and 14 rows, votable and voted: walking
+      `n`/`p`, every comment header region on the row drawing its author
+      and the focused one on screen; `G` putting `··· 390 more comments`
+      on the last row and `k` moving at once.
+    - Option regions exactly on the three drawn rows at 110×30; the blank
+      after a row and the header doing nothing; a row's last cell voting;
+      a stale region doing nothing; no regions after the vote, with the
+      composer or the find bar open, in the feed or in a profile, and
+      three again in a post opened from the profile, where a click votes.
+    - At every width from 8 to 69, scrolling through the post, every option
+      region inside the text area, its cells spelling the visible part of
+      its row with a blank after, every option row drawn having a region,
+      and every option seen.
+    - The card row: `Poll · 732 votes` right above `▤ 393 Comments` at 80
+      and 110 columns, `card_height` one more than without the poll,
+      `Poll · 1 vote · Voted` and `Poll closed · 1.8k votes` cards; on a
+      profile's Posts tab at both widths, its Save label on the row below
+      it saving the post.
+    - Compact rows at 80, 110 and 140 columns identical with and without
+      the polls.
+    - At 80×24 and 110×24, with the poll card first or the card above it
+      first: every card region on a drawn card's corners; the next card's
+      top border opening it, its `▲` voting on it, its `u/<author>` opening
+      that profile and its title opening it, when drawn; the poll card's
+      Save label saving it and its poll row opening it.
+    - Every size from 1×1 to 40×12, plus 80×5, 200×4, 30×24, 80×24 and
+      110×24, on a votable, a closed and a voted poll, the feed with a poll
+      card and a profile: no panic, every region inside the buffer.
+    - The help listing `1-9` under Post view and `click option` under
+      Mouse, on screen at 80×24, the box still 67 columns; the post view's
+      sets the same with a votable poll and after a vote (79 columns,
+      within 80); `✓`, `█`, `░` and the poll's texts one cell per char.
     - The help listing `e` and `D` under Post view and `click Edit` and
       `click Delete` under Mouse, on screen at 80×24, the box still 67
       columns; the edit set's keys under Composer, 35 columns, the focused
       set still 77, the new texts one cell per char; the edit set and the
       prompt in the footer at 80 columns, and `n` cancelling back to the
       focused set.
-- **`state.rs`** (40), on in-memory strings and on files in a directory
+- **`state.rs`** (47), on in-memory strings and on files in a directory
   under the system temp dir that each test creates and removes itself. No
   test reads or writes a real state file or reads `HOME`, `XDG_STATE_HOME`
   or `WORKIT_STATE`:
@@ -2925,12 +3222,13 @@ workit/
     vote value, missing or extra fields, invalid UTF-8) skipped and counted
     while valid lines load, a repeated vote not toggling, and a last line
     with no newline.
-  - An empty, blank, garbage, binary, `workit-state 4`, `workit-state 3 `,
-    `workit-state 2 ` or `workit-state 1 ` (trailing space) first line loading
-    nothing and the file left byte for byte as it was after a save, and a
-    `workit-state 4` file with `hidden` and `read` records left alone too,
-    after a run that opened and hid a post, its message naming all three
-    versions.
+  - An empty, blank, garbage, binary, `workit-state 5`, `workit-state 4 `,
+    `workit-state 3 `, `workit-state 2 ` or `workit-state 1 ` (trailing
+    space) first line loading nothing and the file left byte for byte as it
+    was after a save, and a `workit-state 5` file with `hidden` and `read`
+    records left alone too, after a run that opened and hid a post, its
+    message naming all four versions. (Both used `workit-state 4` as the
+    unknown version before polls made it a real one.)
   - A round trip, by key presses, of a hidden post that is also saved and
     upvoted, next to a downvote: the exact file with `workit-state 2` and the
     records in seed order, the post restored hidden (missing from Home and
@@ -3029,6 +3327,32 @@ workit/
     saving a file byte for byte the one the same changes made in the feed
     save (`workit-state 3`); the next run starting in the feed with no
     profile and writing it back the same.
+  - Polls, on `seed` with an open and a closed poll added:
+    - A poll vote by key presses round-tripping with exactly
+      `workit-state 4`, its `read` and `poll` records; restored once (the
+      count up by 1, not 2), the post's score alone, a digit toasting
+      `You already voted`, and written back the same; the real seed's
+      record ending in the option's label.
+    - A post saved, hidden, read, voted on in its poll, upvoted and with an
+      upvoted comment: the records in the order `saved`, `hidden`, `read`,
+      `poll`, `vote`, comment vote; all restored, written back the same.
+    - With no poll vote, `change_everything` saving `CHANGED_READ` byte for
+      byte; `workit-state 4` files whose `poll` record matches nothing
+      written back as `workit-state 3`, `2` and `1` (and just the version
+      line), and one whose record matches staying at 4.
+    - `poll` records with an unknown label, a label in another case, a
+      post with no poll, an unknown post and a comment's text as the label
+      dropped without counting as malformed, the rest loading.
+    - Only the first record that applies counting (after one that doesn't),
+      a repeated one and a second label dropped, a closed poll's record
+      counting, one record each written back, and a digit on that closed
+      poll still toasting `This poll is closed`.
+    - A `poll` line in a `workit-state 1`, `2` and `3` file skipped,
+      counted and reported while the rest loads, and dropped by the next
+      save; in version 4, `poll` records with the wrong number of fields or
+      a bad escape malformed.
+    - A `workit-state 5` file with a `poll` record left alone after a run
+      that votes, the message naming all four versions.
 
 Lint with `arc f`, `arc lint` and `arc rust-clippy`. The `arc lint -e extra`
 engine isn't configured for `users/`.
