@@ -29,6 +29,7 @@ use crate::app::Mode;
 use crate::app::ProfileTab;
 use crate::app::Query;
 use crate::app::Sort;
+use crate::app::Spot;
 use crate::app::Target;
 use crate::data::Comment;
 use crate::data::MAX_BODY_CHARS;
@@ -400,6 +401,41 @@ const PROFILE_COMMENTS_HINTS: &[Hint] = &[
     ("?", "help"),
     ("esc", "back"),
 ];
+// Saved's own sets, one per tab, so `t` names the tab it goes to, as on a
+// profile. The Posts set is the plain feed set with `t comments` (12): that
+// would make 84, so it leaves out `h hide` (8), for 76. On Saved every post
+// is one you chose to keep, and hiding it takes it out of Saved altogether,
+// so it is the hint least wanted there; `?` lists `h`. `/ search`, `1-4 sort`
+// and `[/] feed` stay, as they do something you can't guess and `t` alone
+// shows nothing of them. With a kept search the kept-search set is shown
+// instead, as on every feed: `esc clear search` matters more than `t` then.
+//
+// The Comments set has `s save`, the reason the tab exists, and `j/k move`
+// and `enter open`, since moving to a comment and opening it in its post is
+// what the tab is for. It leaves out `1-4 sort` and `/ search`, which only
+// go to the Posts tab first; `c` (only a toast), as every set does; `v view`,
+// since entries look the same in both views, as on a profile's Comments
+// tab; and `C create`, which no feed set has room for. That makes 75.
+const SAVED_POSTS_HINTS: &[Hint] = &[
+    ("a/z", "vote"),
+    ("1-4", "sort"),
+    ("[/]", "feed"),
+    ("/", "search"),
+    ("s", "save"),
+    ("t", "comments"),
+    ("?", "help"),
+    ("q", "quit"),
+];
+const SAVED_COMMENTS_HINTS: &[Hint] = &[
+    ("j/k", "move"),
+    ("t", "posts"),
+    ("enter", "open"),
+    ("a/z", "vote"),
+    ("s", "save"),
+    ("[/]", "feed"),
+    ("?", "help"),
+    ("q", "quit"),
+];
 
 /// The footer's hint set for the current mode.
 fn hints(app: &App) -> &'static [Hint] {
@@ -407,8 +443,10 @@ fn hints(app: &App) -> &'static [Hint] {
         return HELP_HINTS;
     }
     match app.mode {
+        Mode::Feed if app.on_saved_comments() => SAVED_COMMENTS_HINTS,
         Mode::Feed if !app.query.is_empty() => KEPT_SEARCH_HINTS,
         Mode::Feed if matches!(app.feed, Feed::Group(_)) => GROUP_HINTS,
+        Mode::Feed if app.feed == Feed::Saved => SAVED_POSTS_HINTS,
         Mode::Feed => FEED_HINTS,
         Mode::Search => SEARCH_HINTS,
         Mode::Post { .. } if app.find.is_some() => ACTIVE_FIND_HINTS,
@@ -486,6 +524,7 @@ enum Section {
     Feed,
     Post,
     Profile,
+    Saved,
     Search,
     Compose,
     Find,
@@ -502,7 +541,7 @@ type HelpRow = (&'static [&'static str], &'static str);
 /// shows a few of these; a test checks that each footer key is listed here,
 /// in the section for its mode. Keep it in step with PLAN.md's "Key
 /// bindings" and "Mouse".
-const HELP: [(Section, &str, &[HelpRow]); 10] = [
+const HELP: [(Section, &str, &[HelpRow]); 11] = [
     (
         Section::Feed,
         "Feed",
@@ -520,6 +559,7 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
             (&["C"], "create a post"),
             (&["enter"], "open the post"),
             (&["u"], "open the author's profile"),
+            (&["t"], "switch between Posts and Comments, on Saved"),
             (&["1-4"], "sort by Hot, New, Top, Rising"),
             (&["Tab"], "next sort"),
             (&["[/]"], "previous / next feed"),
@@ -544,7 +584,7 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
             (&["D"], "delete your focused comment, y to confirm"),
             (&["1-9"], "vote for that option of an open poll, once"),
             (&["enter"], "collapse / expand the focused comment"),
-            (&["s"], "save / unsave the post"),
+            (&["s"], "save / unsave the focused comment, or the post"),
             (&["m"], "mark the post read / unread"),
             (&["c"], "copy the post's link"),
             (&["/"], "find in comments, editing an active find"),
@@ -579,6 +619,28 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
                 "back to where the profile was opened",
             ),
             (&["?"], "this help"),
+        ],
+    ),
+    (
+        Section::Saved,
+        "Saved comments",
+        &[
+            (&["j/k", "↓/↑"], "select the next / previous comment"),
+            (&["PgDn/PgUp"], "move 5 comments down / up"),
+            (&["g/G", "Home/End"], "first / last comment"),
+            (&["t"], "back to the Posts tab"),
+            (&["enter"], "open the comment in its post"),
+            (&["a/z"], "upvote / downvote the comment, again to undo"),
+            (&["s"], "save / unsave the comment"),
+            (&["c"], "copy the comment's link"),
+            (&["1-4", "Tab"], "sort the Posts tab, going to it"),
+            (&["/"], "search the Posts tab, going to it"),
+            (&["esc"], "clear a kept search (it filters Posts only)"),
+            (&["v"], "switch between the Card and Compact views"),
+            (&["C"], "create a post"),
+            (&["[/]"], "previous / next feed"),
+            (&["?"], "this help"),
+            (&["q"], "quit"),
         ],
     ),
     (
@@ -635,12 +697,16 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
             (&["click post"], "open it, like enter"),
             (&["click ▲/▼"], "vote on it, like a/z"),
             (&["click Save/☆"], "save / unsave it, like s"),
-            (&["click tab"], "sort like 1-4, or switch a profile's tab"),
+            (
+                &["click tab"],
+                "sort like 1-4, or switch tabs (Saved, profile)",
+            ),
             (&["click switch"], "switch the view, like v"),
             (&["click nav"], "go to that feed"),
             (&["click search"], "search, like /"),
             (&["click comment"], "focus it, again to collapse / expand"),
             (&["click Reply"], "reply to that comment, like r"),
+            (&["click ☆ Save"], "save / unsave that comment, like s"),
             (&["click Edit"], "edit your comment, like e"),
             (&["click Delete"], "delete your comment, like D"),
             (
@@ -652,7 +718,10 @@ const HELP: [(Section, &str, &[HelpRow]); 10] = [
                 "the sidebar's button: write a post, like C",
             ),
             (&["click u/name"], "open that author's profile, on a card"),
-            (&["click entry"], "open a profile's comment in its post"),
+            (
+                &["click entry"],
+                "open a saved or profile's comment in its post",
+            ),
             (&["wheel"], "next / previous post, or scroll a post 3 lines"),
         ],
     ),
@@ -712,6 +781,7 @@ fn help_width() -> usize {
 /// Descriptions too long for the line wrap under themselves.
 fn help_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let first = match app.mode {
+        Mode::Feed if app.on_saved_comments() => Section::Saved,
         Mode::Feed => Section::Feed,
         Mode::Search => Section::Search,
         Mode::Post { .. } => Section::Post,
@@ -1032,8 +1102,17 @@ fn profile_about(app: &App, author: &str, width: usize) -> Vec<Line<'static>> {
     ]
 }
 
+/// The feed: a box titled with the feed's name holding the sort tabs and
+/// the view switch, then the cards or compact rows. On Saved the box is one
+/// row taller: its first row holds the `Posts N   Comments M` tabs, drawn
+/// and clicked like a profile's, and on the Comments tab the saved comments
+/// take the cards' place (see `render_saved_comments`).
 fn render_feed(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
-    let [tabs, cards] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
+    let saved = app.feed == Feed::Saved;
+    let comments = app.on_saved_comments();
+    let box_height = if saved { 4 } else { 3 };
+    let [tabs, cards] =
+        Layout::vertical([Constraint::Length(box_height), Constraint::Min(0)]).areas(area);
 
     let tab_spans: Vec<Span> = Sort::ALL
         .iter()
@@ -1054,6 +1133,12 @@ fn render_feed(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
             ]
         })
         .collect();
+    // The bottom edge counts what the active tab lists.
+    let count = if comments {
+        format!(" {} comments ", app.saved.list.len())
+    } else {
+        format!(" {} posts ", app.view.len())
+    };
     let tab_block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(BORDER)
@@ -1061,11 +1146,31 @@ fn render_feed(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
             format!(" {} ", app.feed_name()),
             Style::new().fg(Color::White).bold(),
         ))
-        .title_bottom(
-            Line::styled(format!(" {} posts ", app.view.len()), Style::new().fg(DIM))
-                .right_aligned(),
-        );
-    let tab_row = tab_block.inner(tabs);
+        .title_bottom(Line::styled(count, Style::new().fg(DIM)).right_aligned());
+    let inner = tab_block.inner(tabs);
+    // On Saved, the box's first row holds its own tabs and the sort tabs
+    // move to the second; anywhere else the sort tabs are its only row.
+    let (saved_tabs, tab_row) = if saved {
+        let first = Rect {
+            height: inner.height.min(1),
+            ..inner
+        };
+        let second = Rect {
+            y: inner.y.saturating_add(1),
+            height: inner.height.saturating_sub(1),
+            ..inner
+        };
+        let labels = [
+            (ProfileTab::Posts, format!("Posts {}", app.view.len())),
+            (
+                ProfileTab::Comments,
+                format!("Comments {}", app.saved.list.len()),
+            ),
+        ];
+        (Some(tab_labels(first, labels, app.saved.tab, hits)), second)
+    } else {
+        (None, inner)
+    };
     // Each tab is 3 spans: " N ", the label and a gap. The number and the
     // label are clickable, as far as they are drawn.
     let mut x = tab_row.x;
@@ -1079,18 +1184,27 @@ fn render_feed(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         tabs_end = x + number + label;
         x += number + label + gap;
     }
-    frame.render_widget(Paragraph::new(Line::from(tab_spans)).block(tab_block), tabs);
+    let lines: Vec<Line> = saved_tabs
+        .into_iter()
+        .chain([Line::from(tab_spans)])
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(tab_block), tabs);
 
     // The view switch, right-aligned with a blank column before the border.
     // Drawn, and clickable, only with at least one blank column between it
-    // and the last tab.
+    // and the last tab (and, on Saved, when the sort row is inside the box).
     let switch = density_label(app.density);
     let width = switch.width() as u16;
     let at = tab_row.right().saturating_sub(width + 1);
-    if tab_row.width > width && at > tabs_end {
+    if tab_row.width > width && at > tabs_end && (!saved || tab_row.height > 0) {
         let rect = Rect::new(at, tab_row.y, width, 1);
         frame.render_widget(switch, rect);
         hits.regions.push((rect, Target::Density));
+    }
+
+    if comments {
+        render_saved_comments(frame, app, cards, hits);
+        return;
     }
 
     if app.view.is_empty() {
@@ -1112,16 +1226,7 @@ fn render_feed(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
                 "Try another sort with 1-4, or another feed with [ and ]",
             )
         };
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::raw(""),
-                Line::styled(headline, Style::new().bold()),
-                Line::styled(hint, Style::new().fg(DIM)),
-            ])
-            .centered()
-            .wrap(Wrap { trim: true }),
-            cards,
-        );
+        render_message(frame, headline, hint, cards);
         return;
     }
 
@@ -1163,6 +1268,107 @@ fn render_feed(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
     }
 }
 
+/// A centered, wrapped message in place of an empty list: a bold headline
+/// and a dim hint, below one blank row.
+fn render_message(frame: &mut Frame, headline: &str, hint: &str, area: Rect) {
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::raw(""),
+            Line::styled(headline.to_owned(), Style::new().bold()),
+            Line::styled(hint.to_owned(), Style::new().fg(DIM)),
+        ])
+        .centered()
+        .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+/// The ` Posts N   Comments M` row of a profile's box and of Saved's: the
+/// active tab drawn the way the active sort tab is (orange, bold,
+/// underlined), the other dim, and each label a `Tab` region as far as
+/// `row` shows it.
+fn tab_labels(
+    row: Rect,
+    labels: [(ProfileTab, String); 2],
+    active: ProfileTab,
+    hits: &mut Hits,
+) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    let mut x = row.x.saturating_add(1);
+    for (n, (tab, label)) in labels.into_iter().enumerate() {
+        if n > 0 {
+            spans.push(Span::raw("   "));
+            x = x.saturating_add(3);
+        }
+        let style = if tab == active {
+            Style::new()
+                .fg(ORANGE)
+                .bold()
+                .add_modifier(Modifier::UNDERLINED)
+        } else {
+            Style::new().fg(DIM)
+        };
+        let width = label.chars().count() as u16;
+        let rect = Rect::new(x, row.y, width, 1).intersection(row);
+        if !rect.is_empty() {
+            hits.regions.push((rect, Target::Tab(tab)));
+        }
+        x = x.saturating_add(width);
+        spans.push(Span::styled(label, style));
+    }
+    Line::from(spans)
+}
+
+/// Saved's Comments tab, below its box: the kept list of saved comments,
+/// each a bordered entry like a profile's (with its author and save label
+/// added, see `render_entry`), scrolling like the feed. Each entry is an
+/// `Entry` region. With none, a centered message.
+fn render_saved_comments(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
+    let list = app.saved.list.clone();
+    let len = list.len();
+    if len == 0 {
+        render_message(
+            frame,
+            "No saved comments yet",
+            "Press s on a focused comment to save it",
+            area,
+        );
+        return;
+    }
+    let width = usize::from(area.width.saturating_sub(4));
+    let heights: Vec<u16> = list
+        .iter()
+        .map(|(i, path)| {
+            let body = app::comment(&app.posts[*i].comments, path).map_or("", |c| &c.body);
+            entry_height(body, width)
+        })
+        .collect();
+    // Scroll as the feed does: just far enough that the selected entry is
+    // fully visible, never past it.
+    let selected = app.saved.spot.selected.min(len - 1);
+    let mut offset = app.saved.spot.offset.min(selected);
+    while offset < selected && heights[offset..=selected].iter().sum::<u16>() > area.height {
+        offset += 1;
+    }
+    app.saved.spot = Spot { selected, offset };
+
+    let mut y = area.y;
+    for n in offset..len {
+        let bottom = area.bottom();
+        if y >= bottom {
+            break;
+        }
+        let rect = Rect::new(area.x, y, area.width, heights[n].min(bottom - y));
+        hits.regions.push((rect, Target::Entry(n)));
+        let (i, path) = &list[n];
+        let post = &app.posts[*i];
+        if let Some(comment) = app::comment(&post.comments, path) {
+            render_entry(frame, app, post, comment, n == selected, true, rect);
+        }
+        y += heights[n];
+    }
+}
+
 /// A profile, in place of the feed column: a box titled `u/<name>` holding
 /// the `Posts N   Comments M` tabs, then the active tab's list, which
 /// scrolls like the feed. Posts are cards or compact rows exactly as in the
@@ -1183,35 +1389,12 @@ fn render_profile(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits)
             format!(" u/{} ", profile.author),
             Style::new().fg(Color::White).bold(),
         ));
-    let row = block.inner(tabs);
-    let mut spans = vec![Span::raw(" ")];
-    let mut x = row.x.saturating_add(1);
-    for (tab, label) in [
+    let labels = [
         (ProfileTab::Posts, format!("Posts {}", posts.len())),
         (ProfileTab::Comments, format!("Comments {}", comments.len())),
-    ] {
-        if tab == ProfileTab::Comments {
-            spans.push(Span::raw("   "));
-            x = x.saturating_add(3);
-        }
-        // Drawn the way the active sort tab is.
-        let style = if tab == profile.tab {
-            Style::new()
-                .fg(ORANGE)
-                .bold()
-                .add_modifier(Modifier::UNDERLINED)
-        } else {
-            Style::new().fg(DIM)
-        };
-        let width = label.chars().count() as u16;
-        let rect = Rect::new(x, row.y, width, 1).intersection(row);
-        if !rect.is_empty() {
-            hits.regions.push((rect, Target::Tab(tab)));
-        }
-        x = x.saturating_add(width);
-        spans.push(Span::styled(label, style));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)).block(block), tabs);
+    ];
+    let line = tab_labels(block.inner(tabs), labels, profile.tab, hits);
+    frame.render_widget(Paragraph::new(line).block(block), tabs);
 
     let len = match profile.tab {
         ProfileTab::Posts => posts.len(),
@@ -1228,16 +1411,7 @@ fn render_profile(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits)
                 "Press t to see their posts",
             ),
         };
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::raw(""),
-                Line::styled(headline, Style::new().bold()),
-                Line::styled(hint, Style::new().fg(DIM)),
-            ])
-            .centered()
-            .wrap(Wrap { trim: true }),
-            list,
-        );
+        render_message(frame, &headline, hint, list);
         return;
     }
 
@@ -1297,7 +1471,7 @@ fn render_profile(frame: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits)
                 let (i, path) = &comments[n];
                 let post = &app.posts[*i];
                 if let Some(comment) = app::comment(&post.comments, path) {
-                    render_entry(frame, app, post, comment, chosen, rect);
+                    render_entry(frame, app, post, comment, chosen, false, rect);
                 }
             }
         }
@@ -1313,13 +1487,17 @@ fn entry_height(body: &str, width: usize) -> u16 {
 
 /// A comment on a profile's Comments tab, in a bordered box (orange when
 /// selected, like a card): the post it is on, `w/<group> · <title>` cut
-/// with `…`, then `▲ <score> ▼ · <age>`, then the body cut to 2 rows.
+/// with `…`, then `▲ <score> ▼ · <age>`, then the body cut to 2 rows. On
+/// Saved's Comments tab (`saved_tab`) the score row also names the author,
+/// `▲ <score> ▼ · u/<author> · <age>`, and ends with the comment's save
+/// label, styled as on a card.
 fn render_entry(
     frame: &mut Frame,
     app: &App,
     post: &Post,
     comment: &Comment,
     selected: bool,
+    saved_tab: bool,
     area: Rect,
 ) {
     let block = Block::bordered()
@@ -1348,18 +1526,29 @@ fn render_entry(
         Vote::None => DIM,
         vote => vote_color(vote),
     };
-    let votes = Line::from(vec![
+    let mut votes = Line::from(vec![
         arrow(Vote::Up, "▲", ORANGE),
         Span::styled(
             format!(" {} ", compact(i64::from(comment.score))),
             Style::new().fg(score).bold(),
         ),
         arrow(Vote::Down, "▼", PERIWINKLE),
-        Span::styled(
-            format!(" · {}", age(comment.hours_ago)),
-            Style::new().fg(DIM),
-        ),
     ]);
+    if saved_tab {
+        votes.spans.push(Span::styled(
+            format!(" · u/{}", comment.author),
+            Style::new().fg(DIM),
+        ));
+    }
+    votes.spans.push(Span::styled(
+        format!(" · {}", age(comment.hours_ago)),
+        Style::new().fg(DIM),
+    ));
+    if saved_tab {
+        votes
+            .spans
+            .extend([Span::raw("   "), save_label(comment.saved)]);
+    }
 
     let lines: Vec<Line> = [on, votes]
         .into_iter()
@@ -1686,11 +1875,7 @@ fn flair_color(flair: &str) -> Color {
 /// The action row, and the columns of its Save label within it.
 fn actions_line(post: &Post) -> (Line<'static>, Range<u16>) {
     let dim = Style::new().fg(DIM).bold();
-    let save = if post.saved {
-        Span::styled("★ Saved", Style::new().fg(ORANGE).bold())
-    } else {
-        Span::styled("☆ Save", dim)
-    };
+    let save = save_label(post.saved);
     let mut spans = vec![
         Span::styled(
             format!("▤ {} Comments", compact(i64::from(post.comment_count))),
@@ -1971,8 +2156,19 @@ fn render_compact_row(
 struct Actions {
     row: usize,
     reply: Range<u16>,
+    save: Range<u16>,
     edit: Option<Range<u16>>,
     delete: Option<Range<u16>>,
+}
+
+/// A save label styled exactly as a card's: an orange `★ Saved`, or a dim
+/// `☆ Save`.
+fn save_label(saved: bool) -> Span<'static> {
+    if saved {
+        Span::styled("★ Saved", Style::new().fg(ORANGE).bold())
+    } else {
+        Span::styled("☆ Save", Style::new().fg(DIM).bold())
+    }
 }
 
 /// What a `[deleted]` stub shows in place of its author and of its body.
@@ -2070,6 +2266,8 @@ fn comment_lines(
             Span::styled("   ", label),
             Span::styled("Reply", label),
             Span::styled("   Share", label),
+            Span::styled("   ", label),
+            save_label(comment.saved),
         ]);
         let mine = comment.editable();
         if mine {
@@ -2095,8 +2293,9 @@ fn comment_lines(
         actions = Some(Actions {
             row: out.len(),
             reply: columns(5),
-            edit: mine.then(|| columns(8)),
-            delete: mine.then(|| columns(10)),
+            save: columns(8),
+            edit: mine.then(|| columns(10)),
+            delete: mine.then(|| columns(12)),
         });
         out.push(action);
     }
@@ -2206,8 +2405,8 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
 
     let mut focus_row = None;
     let mut headers: Vec<(u16, CommentPath)> = Vec::new();
-    // The action labels drawn: `Reply`, and on your comments `Edit` and
-    // `Delete`, each with its row and columns.
+    // The action labels drawn: `Reply`, `☆ Save`, and on your comments
+    // `Edit` and `Delete`, each with its row and columns.
     let mut labels: Vec<(u16, Range<u16>, Target)> = Vec::new();
     for shown in app.thread.visible(&post.comments) {
         let focused = app.thread.focus.as_ref() == Some(&shown.path);
@@ -2226,6 +2425,7 @@ fn render_post(frame: &mut Frame, app: &mut App, area: Rect, scroll: u16, hits: 
         ) {
             let row = actions.row as u16;
             labels.push((row, actions.reply, Target::Reply(shown.path.clone())));
+            labels.push((row, actions.save, Target::SaveComment(shown.path.clone())));
             if let Some(edit) = actions.edit {
                 labels.push((row, edit, Target::Edit(shown.path.clone())));
             }
@@ -2862,14 +3062,19 @@ mod tests {
                 let feed = (feed, density);
 
                 let plain = footer(&mut app);
+                let on_saved = feed.0 == Feed::Saved;
                 assert!(plain.ends_with("q quit"), "{feed:?}: {plain:?}");
-                assert!(plain.contains(" h hide "), "{feed:?}: {plain:?}");
+                // Saved's Posts tab has a set of its own, which names `t`
+                // and leaves out `h hide` for it.
+                assert_eq!(plain.contains(" h hide "), !on_saved, "{feed:?}: {plain:?}");
                 assert!(plain.contains(" ? help "), "{feed:?}: {plain:?}");
                 // Counting the blank after the last hint, as PLAN.md does.
                 assert!(plain.chars().count() < 80, "{feed:?}: {plain:?}");
                 assert_eq!(plain.contains("J join"), on_group, "{feed:?}: {plain:?}");
                 let expected = if on_group {
                     " a/z vote  1-4 sort  [/] feed  / search  s save  h hide  J join  ? help  q quit"
+                } else if on_saved {
+                    " a/z vote  1-4 sort  [/] feed  / search  s save  t comments  ? help  q quit"
                 } else {
                     " a/z vote  1-4 sort  [/] feed  / search  s save  h hide  ? help  q quit"
                 };
@@ -5228,6 +5433,7 @@ mod tests {
     fn the_section_for_the_current_mode_comes_first() {
         let others = [
             "Profile",
+            "Saved comments",
             "Search mode",
             "Composer",
             "Find in comments",
@@ -5305,7 +5511,7 @@ mod tests {
         // Tall enough for all of it: no scrolling and no position.
         let mut app = App::new();
         press(&mut app, KeyCode::Char('?'));
-        let buf = buffer(&mut app, 200, 120);
+        let buf = buffer(&mut app, 200, 140);
         assert_eq!(app.hits.as_ref().unwrap().max_scroll, 0);
         let area = help_box(&app).unwrap();
         assert_eq!(area.height, help_text(&app, usize::MAX).len() as u16 + 2);
@@ -5576,7 +5782,7 @@ mod tests {
         assert!(big < small, "{big} < {small}");
         let inner = usize::from(help_box(&app).unwrap().width - 4);
         assert_eq!(usize::from(big), help_text(&app, inner).len() - 44);
-        buffer(&mut app, 80, 120);
+        buffer(&mut app, 80, 140);
         assert_eq!(help_scroll(&app), 0);
         buffer(&mut app, 30, 8);
         assert_eq!(
@@ -8020,6 +8226,7 @@ mod tests {
             mine: false,
             edited: false,
             deleted: false,
+            saved: false,
         });
         press(&mut app, KeyCode::Char('t'));
         let buf = buffer(&mut app, 80, 24);
@@ -8616,7 +8823,7 @@ mod tests {
             assert_eq!(cut(&buf, x, 13, y + 1), "short, edited", "{width}");
             let action = &rows(&buf)[usize::from(y + 2)];
             assert!(
-                action.contains("▲ 1 ▼   Reply   Share   Edit   Delete"),
+                action.contains("▲ 1 ▼   Reply   Share   ☆ Save   Edit   Delete"),
                 "{width}: {action}"
             );
             assert_eq!(
@@ -8755,7 +8962,7 @@ mod tests {
         let ann_row = &rows(&buf)[usize::from(ann.1 + 2)];
         let ann_row = ann_row.split('│').nth(3).unwrap().trim_end();
         assert_eq!(
-            ann_row, " ▲ 5 ▼   Reply   Share",
+            ann_row, " ▲ 5 ▼   Reply   Share   ☆ Save",
             "not yours: no Edit or Delete"
         );
         let edits = label_regions(&app, true);
@@ -8868,8 +9075,8 @@ mod tests {
                 }
                 press(&mut app, KeyCode::Char('j'));
             }
-            // `▲ 1 ▼   Reply   Share   E` needs 25 columns of text.
-            assert!(seen > 0 || w < 30, "{width}: some label was clickable");
+            // `▲ 1 ▼   Reply   Share   ☆ Save   E` needs 34 columns of text.
+            assert!(seen > 0 || w < 39, "{width}: some label was clickable");
         }
     }
 
@@ -9713,5 +9920,544 @@ mod tests {
                 assert_eq!(Span::raw(ch.to_string()).width(), 1, "{ch:?}");
             }
         }
+    }
+
+    // ---- Saved comments ----
+
+    /// Saves every comment of the seed's posts that `pick` picks.
+    fn save_comments(app: &mut App, pick: impl Fn(&Comment) -> bool + Copy) {
+        fn walk(comments: &mut [Comment], pick: impl Fn(&Comment) -> bool + Copy) {
+            for comment in comments {
+                if pick(comment) {
+                    comment.saved = true;
+                }
+                walk(&mut comment.replies, pick);
+            }
+        }
+        for post in &mut app.posts {
+            walk(&mut post.comments, pick);
+        }
+    }
+
+    /// The seed with the first Home post saved and two of its comments
+    /// (dana's 98-point one and marco's), on Saved's Posts tab.
+    fn saved_app() -> App {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('s'));
+        save_comments(&mut app, |c| {
+            (c.author == "dana_k" && c.score == 98) || c.author == "marco_p"
+        });
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char(']'));
+        }
+        assert_eq!(app.feed, Feed::Saved);
+        app
+    }
+
+    fn tab_regions(app: &App) -> Vec<(Rect, ProfileTab)> {
+        app.hits
+            .as_ref()
+            .expect("drawn")
+            .regions
+            .iter()
+            .filter_map(|(rect, target)| match target {
+                Target::Tab(tab) => Some((*rect, *tab)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn is_active_tab(buf: &Buffer, x: u16, y: u16) -> bool {
+        let cell = &buf[(x, y)];
+        cell.fg == ORANGE
+            && cell
+                .modifier
+                .contains(Modifier::UNDERLINED | Modifier::BOLD)
+    }
+
+    #[test]
+    fn saveds_box_has_its_tabs_above_the_sort_tabs_and_counts_the_active_one() {
+        for (width, height) in [(110, 40), (80, 24)] {
+            let mut app = saved_app();
+            let buf = buffer(&mut app, width, height);
+            let why = format!("{width}x{height}");
+            let (x, y) = find(&buf, "Posts 1   Comments 2");
+            let (nav, column) = main_column(width);
+            assert_eq!((x, y), (nav + 2, 4), "{why}: the box's first row");
+            assert_eq!(cut(&buf, nav, 8, 3), "╭ Saved ", "{why}");
+            assert!(is_active_tab(&buf, x, y), "{why}: Posts active");
+            assert_eq!(buf[(x + 10, y)].fg, DIM, "{why}: Comments dim");
+            assert!(!buf[(x + 10, y)].modifier.contains(Modifier::UNDERLINED));
+            // The second row is the usual one: sort tabs and the switch.
+            let rows = rows(&buf);
+            assert_eq!(
+                cut(&buf, nav + 1, 33, 5),
+                " 1 Hot   2 New   3 Top   4 Rising",
+                "{why}"
+            );
+            assert!(rows[5].contains("▦ Card │"), "{why}: {}", rows[5]);
+            let bottom = cut(&buf, nav, column, 6);
+            assert!(
+                bottom.starts_with('╰') && bottom.ends_with(" 1 posts ╯"),
+                "{why}: {bottom}"
+            );
+            assert_eq!(cut(&buf, nav, 1, 7), "╭", "{why}: the card below");
+            // Exactly the drawn labels are tabs; the sorts and the switch are
+            // on the second row.
+            let tabs = tab_regions(&app);
+            assert_eq!(
+                tabs,
+                [
+                    (Rect::new(x, y, 7, 1), ProfileTab::Posts),
+                    (Rect::new(x + 10, y, 10, 1), ProfileTab::Comments),
+                ],
+                "{why}"
+            );
+            let hits = &app.hits.as_ref().unwrap().regions;
+            for (rect, target) in hits {
+                if matches!(target, Target::Sort(_) | Target::Density) {
+                    assert_eq!(rect.y, 5, "{why}: {target:?}");
+                }
+            }
+            assert_eq!(
+                footer_of(&buf),
+                " a/z vote  1-4 sort  [/] feed  / search  s save  t comments  ? help  q quit",
+                "{why}"
+            );
+
+            // The Comments tab: the same box, the other tab active, and the
+            // bottom edge counting comments.
+            press(&mut app, KeyCode::Char('t'));
+            let buf = buffer(&mut app, width, height);
+            assert_eq!(find(&buf, "Posts 1   Comments 2"), (x, y), "{why}");
+            assert!(is_active_tab(&buf, x + 10, y), "{why}: Comments active");
+            assert_eq!(buf[(x, y)].fg, DIM, "{why}");
+            assert_eq!(
+                cut(&buf, nav + 1, 33, 5),
+                " 1 Hot   2 New   3 Top   4 Rising",
+                "{why}"
+            );
+            let bottom = cut(&buf, nav, column, 6);
+            assert!(bottom.ends_with(" 2 comments ╯"), "{why}: {bottom}");
+            assert_eq!(tab_regions(&app).len(), 2, "{why}");
+            assert_eq!(
+                footer_of(&buf),
+                " j/k move  t posts  enter open  a/z vote  s save  [/] feed  ? help  q quit",
+                "{why}"
+            );
+            // A click on the other label switches back.
+            click(&mut app, (x + 3, y));
+            assert_eq!(app.saved.tab, ProfileTab::Posts, "{why}");
+            buffer(&mut app, width, height);
+            click(&mut app, (x + 8, y));
+            assert_eq!(app.saved.tab, ProfileTab::Posts, "{why}: the gap");
+            click(&mut app, (x + 19, y));
+            assert_eq!(app.saved.tab, ProfileTab::Comments, "{why}");
+        }
+    }
+
+    #[test]
+    fn every_other_feed_draws_its_tab_box_as_before() {
+        let mut app = App::new();
+        for _ in 0..app.groups.len() + 5 {
+            for (width, height) in [(110, 40), (80, 24)] {
+                let buf = buffer(&mut app, width, height);
+                let why = format!("{:?} {width}", app.feed);
+                let (nav, column) = main_column(width);
+                let saved = app.feed == Feed::Saved;
+                let sorts = if saved { 5 } else { 4 };
+                assert_eq!(
+                    cut(&buf, nav + 1, 33, sorts),
+                    " 1 Hot   2 New   3 Top   4 Rising",
+                    "{why}"
+                );
+                let bottom = cut(&buf, nav, column, sorts + 1);
+                assert!(
+                    bottom.starts_with('╰') && bottom.ends_with(" posts ╯"),
+                    "{why}"
+                );
+                assert_eq!(tab_regions(&app).is_empty(), !saved, "{why}");
+                assert_eq!(find_all(&buf, "Comments 0").is_empty(), !saved, "{why}");
+            }
+            press(&mut app, KeyCode::Char(']'));
+        }
+    }
+
+    #[test]
+    fn a_saved_comment_entry_names_its_author_and_ends_with_its_save_label() {
+        for (width, height) in [(110, 40), (80, 24)] {
+            let mut app = saved_app();
+            press(&mut app, KeyCode::Char('t'));
+            let buf = buffer(&mut app, width, height);
+            let why = format!("{width}x{height}");
+            let (x, y) = find(&buf, "▲ 98 ▼ · u/dana_k · 2h ago   ★ Saved");
+            let (nav, _) = main_column(width);
+            assert_eq!((x, y), (nav + 2, 9), "{why}: the first entry's score row");
+            assert!(
+                rows(&buf)[8].contains("w/Engineering · We deleted 40k"),
+                "{why}"
+            );
+            assert_eq!(cut(&buf, x, 21, y + 1), "They are resting now.", "{why}");
+            assert_eq!(buf[(x, y)].fg, DIM, "{why}: no vote");
+            assert_eq!(buf[(x + 9, y)].fg, DIM, "{why}: the author");
+            let star = &buf[(x + 29, y)];
+            assert_eq!(star.symbol(), "★");
+            assert_eq!(star.fg, ORANGE, "{why}");
+            assert!(star.modifier.contains(Modifier::BOLD), "{why}");
+            find(&buf, "▲ 402 ▼ · u/marco_p · 3h ago   ★ Saved");
+            // The selected entry has an orange border.
+            assert_eq!(buf[(nav, y - 2)].fg, ORANGE, "{why}");
+
+            // `s` unsaves it in place: `☆ Save`, styled as on a card, and the
+            // counts stay until a rebuild.
+            press(&mut app, KeyCode::Char('s'));
+            let buf = buffer(&mut app, width, height);
+            assert_eq!(footer_of(&buf), " ✔ Comment unsaved", "{why}");
+            let (sx, sy) = find(&buf, "▲ 98 ▼ · u/dana_k · 2h ago   ☆ Save");
+            let label = &buf[(sx + 29, sy)];
+            assert_eq!((label.symbol(), label.fg), ("☆", DIM), "{why}");
+            assert!(label.modifier.contains(Modifier::BOLD), "{why}");
+            find(&buf, "Posts 1   Comments 2");
+            let (_, column) = main_column(width);
+            assert!(
+                cut(&buf, nav, column, 6).ends_with(" 2 comments ╯"),
+                "{why}"
+            );
+            press(&mut app, KeyCode::Char('t'));
+            press(&mut app, KeyCode::Char('t'));
+            let buf = buffer(&mut app, width, height);
+            find(&buf, "Posts 1   Comments 1");
+            assert!(
+                cut(&buf, nav, column, 6).ends_with(" 1 comments ╯"),
+                "{why}"
+            );
+            find(&buf, "▲ 402 ▼ · u/marco_p · 3h ago   ★ Saved");
+        }
+    }
+
+    #[test]
+    fn an_empty_comments_tab_says_so() {
+        for (width, height) in [(110, 40), (80, 24)] {
+            let mut app = App::new();
+            for key in [']', ']', ']', 't'] {
+                press(&mut app, KeyCode::Char(key));
+            }
+            let buf = buffer(&mut app, width, height);
+            find(&buf, "Posts 0   Comments 0");
+            let (x, y) = find(&buf, "No saved comments yet");
+            let (hx, hy) = find(&buf, "Press s on a focused comment to save it");
+            assert_eq!(hy, y + 1);
+            let (nav, column) = main_column(width);
+            let centered = |x: u16, len: u16| (x - nav).abs_diff(nav + column - (x + len)) <= 1;
+            assert!(centered(x, 21) && centered(hx, 39), "{x} {hx}");
+            assert!(cut(&buf, nav, column, 6).ends_with(" 0 comments ╯"));
+            let hits = &app.hits.as_ref().unwrap().regions;
+            assert!(!hits.iter().any(|(_, t)| matches!(t, Target::Entry(_))));
+            // The Posts tab keeps its own message.
+            press(&mut app, KeyCode::Char('t'));
+            let buf = buffer(&mut app, width, height);
+            find(&buf, "No saved posts yet");
+        }
+    }
+
+    #[test]
+    fn rendered_clicks_and_the_wheel_on_the_comments_tab() {
+        let mut app = saved_app();
+        press(&mut app, KeyCode::Char('t'));
+        let buf = buffer(&mut app, 110, 40);
+        let (x, y) = find(&buf, "▲ 402 ▼ · u/marco_p");
+        // The entry's border opens it, focused and on screen.
+        click(&mut app, (x - 2, y - 2));
+        assert!(matches!(app.mode, Mode::Post { .. }));
+        let buf = buffer(&mut app, 110, 40);
+        let (_, header) = find(&buf, "u/marco_p · 3h ago");
+        assert!(is_focus_style(&buf, x, header));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.on_saved_comments());
+        assert_eq!(app.saved.spot.selected, 1);
+        // The wheel, from anywhere.
+        buffer(&mut app, 110, 40);
+        mouse(&mut app, MouseEventKind::ScrollUp, (0, 0));
+        assert_eq!(app.saved.spot.selected, 0);
+        mouse(&mut app, MouseEventKind::ScrollUp, (0, 0));
+        assert_eq!(app.saved.spot.selected, 0, "clamped");
+        // A sort tab goes to the Posts tab and sorts it.
+        let buf = buffer(&mut app, 110, 40);
+        click(&mut app, find(&buf, "New"));
+        assert_eq!((app.saved.tab, app.sort), (ProfileTab::Posts, Sort::New));
+    }
+
+    #[test]
+    fn saved_draws_at_any_size_without_panicking() {
+        let mut sizes: Vec<(u16, u16)> = (1..=40)
+            .flat_map(|w| (1..=12).map(move |h| (w, h)))
+            .collect();
+        sizes.extend([(30, 8), (80, 5), (200, 4), (80, 24), (110, 24)]);
+        for comments in [false, true] {
+            let mut app = saved_app();
+            if comments {
+                press(&mut app, KeyCode::Char('t'));
+            }
+            press(&mut app, KeyCode::Char('G'));
+            for &(width, height) in &sizes {
+                let buf = buffer(&mut app, width, height);
+                let area = buf.area;
+                for (rect, target) in &app.hits.as_ref().unwrap().regions {
+                    assert!(
+                        area.contains(rect.as_position()) || rect.is_empty(),
+                        "{width}x{height}: {target:?} {rect:?}"
+                    );
+                }
+                assert!(app.saved.spot.offset <= app.saved.spot.selected);
+            }
+        }
+    }
+
+    fn save_regions(app: &App) -> Vec<(Rect, CommentPath)> {
+        app.hits
+            .as_ref()
+            .expect("drawn")
+            .regions
+            .iter()
+            .filter_map(|(rect, target)| match target {
+                Target::SaveComment(path) => Some((*rect, path.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_comment_draws_a_save_label_that_clicks_like_s() {
+        let mut app = mine_post();
+        press(&mut app, KeyCode::Enter);
+        let buf = buffer(&mut app, 110, 40);
+        // After `Share`, before `Edit` on yours.
+        let ann = find(&buf, "u/ann");
+        let ann_row = &rows(&buf)[usize::from(ann.1 + 2)];
+        assert!(
+            ann_row.contains(" ▲ 5 ▼   Reply   Share   ☆ Save  "),
+            "{ann_row}"
+        );
+        find(&buf, "▲ 1 ▼   Reply   Share   ☆ Save   Edit   Delete");
+        let regions = save_regions(&app);
+        let paths: Vec<CommentPath> = regions.iter().map(|(_, p)| p.clone()).collect();
+        assert_eq!(paths, [vec![0], vec![1], vec![1, 0], vec![2], vec![3]]);
+        // Exactly on the drawn labels, but not the post's own `☆ Save`.
+        let labels: Vec<(u16, u16)> = find_all(&buf, "☆ Save")
+            .into_iter()
+            .filter(|&(x, y)| x >= NAV_WIDTH && !rows(&buf)[usize::from(y)].contains('▤'))
+            .collect();
+        assert_eq!(
+            regions.iter().map(|(r, _)| (r.x, r.y)).collect::<Vec<_>>(),
+            labels
+        );
+        for (rect, _) in &regions {
+            assert_eq!((rect.width, rect.height), (6, 1));
+            assert_eq!(buf[(rect.x, rect.y)].fg, DIM, "styled as on a card");
+        }
+        // Its last cell focuses ann and saves her; the blank after does
+        // nothing.
+        let (ann_save, _) = regions[0];
+        click(&mut app, (ann_save.right(), ann_save.y));
+        assert_eq!((app.thread.focus.clone(), app.status), (None, None));
+        click(&mut app, (ann_save.right() - 1, ann_save.y));
+        assert_eq!(app.thread.focus, Some(vec![0]));
+        assert!(app.posts[0].comments[0].saved);
+        assert_eq!(app.status, Some("Comment saved"));
+        let buf = buffer(&mut app, 110, 40);
+        let saved = cut(&buf, ann_save.x, 7, ann_save.y);
+        assert_eq!(saved, "★ Saved");
+        assert_eq!(buf[(ann_save.x, ann_save.y)].fg, ORANGE);
+        assert_eq!(save_regions(&app)[0].0.width, 7);
+        click(&mut app, (ann_save.x, ann_save.y));
+        assert!(!app.posts[0].comments[0].saved);
+        assert_eq!(app.status, Some("Comment unsaved"));
+        assert!(!app.posts[0].saved, "never the post");
+
+        // None on a stub or a collapsed comment.
+        focus_comment(&mut app, 2);
+        press(&mut app, KeyCode::Char('D'));
+        press(&mut app, KeyCode::Char('y'));
+        buffer(&mut app, 110, 40);
+        let paths: Vec<CommentPath> = save_regions(&app).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(
+            paths,
+            [vec![0], vec![1, 0], vec![2], vec![3]],
+            "the stub has none"
+        );
+        focus_comment(&mut app, 1);
+        press(&mut app, KeyCode::Enter);
+        buffer(&mut app, 110, 40);
+        let paths: Vec<CommentPath> = save_regions(&app).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(
+            paths,
+            [vec![1, 0], vec![2], vec![3]],
+            "collapsed ann has none"
+        );
+        // And none in the feed.
+        press(&mut app, KeyCode::Char('q'));
+        buffer(&mut app, 110, 40);
+        assert!(save_regions(&app).is_empty());
+    }
+
+    #[test]
+    fn save_label_regions_are_only_the_drawn_cells_inside_the_viewport() {
+        for width in 8..=70 {
+            let (x, w) = main_column(width);
+            let height = 16;
+            let text = (x + 2)..(x + w).saturating_sub(2);
+            let mut app = deep_thread();
+            // Some saved, so both labels are seen.
+            save_comments(&mut app, |c| c.score % 2 == 0);
+            press(&mut app, KeyCode::Enter);
+            let mut seen = 0;
+            for _ in 0..60 {
+                let buf = buffer(&mut app, width, height);
+                for (rect, path) in save_regions(&app) {
+                    let why = format!("{width}: {rect:?}");
+                    assert!(rect.y >= 4 && rect.y < height - 2, "{why}: in the viewport");
+                    assert!(text.contains(&rect.x) && rect.right() <= text.end, "{why}");
+                    assert!((1..=7).contains(&rect.width) && rect.height == 1, "{why}");
+                    let post = app.shown_post().unwrap();
+                    let label = if app::comment(&post.comments, &path).unwrap().saved {
+                        "★ Saved"
+                    } else {
+                        "☆ Save"
+                    };
+                    let cells = cut(&buf, rect.x, rect.width, rect.y);
+                    let drawn: String = label.chars().take(usize::from(rect.width)).collect();
+                    assert_eq!(cells, drawn, "{why}");
+                    seen += 1;
+                }
+                let starts: Vec<_> = save_regions(&app).iter().map(|(r, _)| (r.x, r.y)).collect();
+                for label in ["☆ Save", "★ Saved"] {
+                    for at in find_all(&buf, label) {
+                        // The post's own action row, and the nav's Saved.
+                        if at.0 < x || rows(&buf)[usize::from(at.1)].contains('▤') {
+                            continue;
+                        }
+                        assert!(starts.contains(&at), "{width}: {label} at {at:?}");
+                    }
+                }
+                press(&mut app, KeyCode::Char('j'));
+            }
+            // `▲ 1 ▼   Reply   Share   ☆` needs 25 columns of text.
+            assert!(seen > 0 || w < 30, "{width}: some label was clickable");
+        }
+    }
+
+    #[test]
+    fn saveds_footer_sets_fit_and_their_keys_are_in_the_help() {
+        let width = |set: &[Hint]| -> usize {
+            set.iter()
+                .map(|(key, what)| key.chars().count() + what.chars().count() + 3)
+                .sum()
+        };
+        assert_eq!(width(SAVED_POSTS_HINTS), 76);
+        assert_eq!(width(SAVED_COMMENTS_HINTS), 75);
+        assert!(SAVED_POSTS_HINTS.contains(&("t", "comments")));
+        assert!(SAVED_COMMENTS_HINTS.contains(&("t", "posts")));
+        assert!(SAVED_COMMENTS_HINTS.contains(&("s", "save")));
+        let listed = |section: Section, key: &str| {
+            HELP.iter()
+                .filter(|(s, ..)| *s == section)
+                .flat_map(|(_, _, rows)| rows.iter())
+                .flat_map(|(keys, _)| keys.iter())
+                .any(|k| *k == key || (key.chars().count() > 1 && k.eq_ignore_ascii_case(key)))
+        };
+        for (key, what) in SAVED_POSTS_HINTS {
+            assert!(listed(Section::Feed, key), "{key}");
+            assert_eq!(
+                Line::raw(*key).width() + Line::raw(*what).width(),
+                key.chars().count() + what.chars().count()
+            );
+        }
+        for (key, what) in SAVED_COMMENTS_HINTS {
+            assert!(listed(Section::Saved, key), "{key}");
+            assert_eq!(
+                Line::raw(*key).width() + Line::raw(*what).width(),
+                key.chars().count() + what.chars().count()
+            );
+        }
+        // Everything the Comments set leaves out is in its section too.
+        for key in ["PgDn/PgUp", "g/G", "c", "1-4", "Tab", "/", "esc", "v", "C"] {
+            assert!(listed(Section::Saved, key), "{key}");
+        }
+        // On screen at 80 columns, both views; a kept search shows the
+        // kept-search set on Posts, and the Comments set on Comments.
+        let mut app = saved_app();
+        for _ in 0..2 {
+            let posts = footer_of(&buffer(&mut app, 80, 24));
+            assert!(posts.ends_with("t comments  ? help  q quit") && posts.chars().count() < 80);
+            press(&mut app, KeyCode::Char('t'));
+            let comments = footer_of(&buffer(&mut app, 80, 24));
+            assert!(comments.contains("t posts") && comments.chars().count() < 80);
+            press(&mut app, KeyCode::Char('t'));
+            press(&mut app, KeyCode::Char('v'));
+            // Esc with no kept search only clears the toast.
+            press(&mut app, KeyCode::Esc);
+        }
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "dead");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            footer_of(&buffer(&mut app, 80, 24)),
+            " j/k move  enter open  / edit search  esc clear search  q quit"
+        );
+        press(&mut app, KeyCode::Char('t'));
+        assert!(footer_of(&buffer(&mut app, 80, 24)).contains("t posts"));
+        // A post opened from the Comments tab shows the post view's sets.
+        press(&mut app, KeyCode::Enter);
+        assert!(footer_of(&buffer(&mut app, 80, 24)).ends_with("esc unfocus"));
+    }
+
+    #[test]
+    fn the_help_lists_saving_comments_and_saveds_tabs() {
+        let row = |section: Section, key: &str| -> Option<&'static str> {
+            HELP.iter()
+                .filter(|(s, ..)| *s == section)
+                .flat_map(|(_, _, rows)| rows.iter())
+                .find(|(keys, _)| keys.contains(&key))
+                .map(|(_, what)| *what)
+        };
+        assert_eq!(
+            row(Section::Post, "s"),
+            Some("save / unsave the focused comment, or the post")
+        );
+        assert!(row(Section::Feed, "t").unwrap().contains("on Saved"));
+        assert_eq!(
+            row(Section::Mouse, "click ☆ Save"),
+            Some("save / unsave that comment, like s")
+        );
+        assert!(row(Section::Mouse, "click tab").unwrap().contains("Saved"));
+        assert!(
+            row(Section::Mouse, "click entry")
+                .unwrap()
+                .contains("saved")
+        );
+        assert_eq!(
+            row(Section::Saved, "enter"),
+            Some("open the comment in its post")
+        );
+        assert_eq!(
+            HELP.iter().filter(|(s, ..)| *s == Section::Saved).count(),
+            1
+        );
+        assert_eq!(help_width() + 4, 67, "the box is still 67 columns");
+        // Opened from the Comments tab, its section comes first; from the
+        // Posts tab, the feed's.
+        let mut app = saved_app();
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(headings(&app)[0], "Feed");
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(headings(&app)[..2], ["Saved comments", "Feed"]);
+        // On screen at 80x24, the rows of the section whole.
+        let buf = buffer(&mut app, 80, 24);
+        find(&buf, "Saved comments");
+        find(&buf, "open the comment in its post");
+        assert_eq!(help_box(&app).unwrap().width, 67);
     }
 }

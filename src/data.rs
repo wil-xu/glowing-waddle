@@ -53,6 +53,11 @@ pub(crate) struct Comment {
     /// replied to, edited or deleted, never matches a find and isn't on any
     /// profile. A deleted comment with no replies is removed instead.
     pub deleted: bool,
+    /// Saved with `s` on the focused comment, or its `☆ Save` label, and
+    /// listed on Saved's Comments tab. Never touches its post's `saved`.
+    /// False in the seed. A seeded comment's is saved like its vote; yours
+    /// is session-only, and a delete clears it (a stub is never saved).
+    pub saved: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -189,6 +194,7 @@ pub(crate) fn c(author: &'static str, score: i32, hours_ago: u32, body: &'static
         mine: false,
         edited: false,
         deleted: false,
+        saved: false,
     }
 }
 
@@ -206,6 +212,7 @@ impl Comment {
             mine: true,
             edited: false,
             deleted: false,
+            saved: false,
         }
     }
 

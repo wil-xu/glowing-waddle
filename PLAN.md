@@ -24,6 +24,12 @@ fix whichever one is wrong. Don't let them drift apart.
   (or `Delete`) deletes one after a `y`: it disappears, or stays as a
   `[deleted]` stub when it has replies, so they still read in order (see
   Editing and deleting your comments).
+- Like the Save under every comment on Reddit, and the Posts and Comments
+  tabs of its Saved page, `s` on a focused comment (or a click on its
+  `☆ Save` label) saves it, and Saved's Comments tab lists every saved
+  comment, newest first: `Enter` opens one in its post, focused, and going
+  back lands on it again, so a useful answer buried in a long thread is a
+  keypress away later (see Saving comments and Saved's Comments tab).
 - Like Reddit's "Create Post" button, `C` or a click on the sidebar's
   button opens a form where you pick a group, type a title and an optional
   body, and post; you land on your new post, which is then an ordinary post
@@ -51,8 +57,8 @@ fix whichever one is wrong. Don't let them drift apart.
 - Like Reddit and most keyboard-driven apps, `?` opens a sheet of every key
   binding and what the mouse does, over the screen it was opened from (see
   Help overlay). The footer only has room for some of them.
-- Votes, saves, hidden posts, read posts, poll votes and group membership
-  survive a restart (see Persistence).
+- Votes, saves (of posts and of comments), hidden posts, read posts, poll
+  votes and group membership survive a restart (see Persistence).
 - One self-contained binary. No network and no real Workplace data: all
   content is hard-coded, fictional, and safe for work.
 
@@ -60,15 +66,16 @@ fix whichever one is wrong. Don't let them drift apart.
 
 - Fetching real Workplace content (would need auth and APIs, and raises privacy
   concerns).
-- Persisting anything beyond votes, saves, hidden posts, read posts, your
-  poll votes and group membership.
+- Persisting anything beyond votes, saves (of posts and seeded comments),
+  hidden posts, read posts, your poll votes and group membership.
   The feed, sort, search, Card/Compact view, selection, scroll, comment focus
   and collapse state, find in comments, an open profile (its tab, selection
-  and where it goes back to), the help overlay and the toast start fresh on
+  and where it goes back to), Saved's tab (and its Comments list and
+  selection), the help overlay and the toast start fresh on
   every run,
   on Home, Hot, in the Card view, at the top, with the help closed and no
-  profile open. Votes, saves and reads made from a profile are saved like
-  any others: they are the same fields.
+  profile open. Votes, saves and reads made from a profile, or from Saved's
+  Comments tab, are saved like any others: they are the same fields.
 - Keeping the comments you write. They last for the session only: every run
   starts with the seed tree, and nothing about them (their text, your upvote
   on them, any vote you cast on them, the higher comment count) reaches the
@@ -84,6 +91,17 @@ fix whichever one is wrong. Don't let them drift apart.
   `Post::mine`, as `Comment::mine` marks your comments, not the author's
   name (see Persistence). Editing or deleting a post, flair, links and
   images aren't supported either.
+- More of Reddit's saved comments than a kept list. Saved's Comments tab
+  isn't live: it is rebuilt only when you go to Saved, switch to it, or come
+  back to it from a post opened from it (see Saved's Comments tab), so a
+  comment saved elsewhere shows up, and one unsaved there leaves, only
+  then. It has no search, sort or filter of its own: a kept search and the
+  sort tabs belong to the Posts tab, and `/`, `1`-`4` and `Tab` go there
+  first. Its entries' `☆ Save` label is drawn but isn't a button (`s` is,
+  and a click opens the entry). Comments can't be saved from a profile's
+  Comments tab, whose `s` still does nothing, nor from a card. Your own
+  comments can be saved, but like everything of yours only for the session.
+  Unlike Reddit, a saved comment you delete doesn't stay saved.
 - More of Reddit's polls than voting once on the three seeded ones.
   Changing or retracting a vote, adding a poll to a post you write (the
   form has no poll fields, and `Post::yours` has none), creating, closing
@@ -100,9 +118,9 @@ cargo run
 cargo test
 ```
 
-- **State file:** `WORKIT_STATE=/tmp/scratch cargo run` keeps votes, saves,
-  hidden posts, read posts, poll votes and membership somewhere other than
-  the default (see Persistence).
+- **State file:** `WORKIT_STATE=/tmp/scratch cargo run` keeps votes, saves
+  (of posts and comments), hidden posts, read posts, poll votes and
+  membership somewhere other than the default (see Persistence).
 - **Dependencies:** just `ratatui` (0.30). It re-exports `crossterm` as
   `ratatui::crossterm`, which keeps the backend and the event types on the same
   version.
@@ -213,7 +231,9 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   tab: the feed column needs at least 46 columns for `≡ Compact` and 43 for
   `▦ Card`. Clicking it toggles the view like `v`. Post cards, or compact
   rows, follow. The selected card has an orange border and a highlighted vote
-  column.
+  column. On Saved the box is one row taller, its first row holding Saved's
+  own `Posts N   Comments M` tabs (see Saved's Comments tab); every other
+  feed's box is exactly this.
 - **Right sidebar** (`SIDEBAR_WIDTH = 32`):
   - In a group feed, the top box is "About w/<group>": description, member and
     online counts, and a Joined/Join button showing the current membership.
@@ -238,7 +258,8 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   for the feed, the feed with a kept search, search mode, the post view with
   and without a focused comment, the post view with a find active, the
   composer (replying, commenting or editing), the find bar, the Create a
-  post form, a profile's Posts and Comments tabs and the help overlay. They are
+  post form, a profile's Posts and Comments tabs, Saved's Posts and Comments
+  tabs and the help overlay. They are
   constants next to `render_footer` (`FEED_HINTS`, `GROUP_HINTS`, ...),
   picked by `hints`. The plain feed set is `a/z vote`, `1-4 sort`, `[/] feed`,
   `/ search`, `s save`, `h hide`, `? help`, `q quit` (72 columns, counting
@@ -347,7 +368,12 @@ The screen is a header (3 rows), a body, and a footer (1 row).
   ` Delete this comment? ` (white, bold) and `(y/n)` (orange, bold) in
   place of the hints; the next key press, left click or wheel event answers
   it, so no toast shows with it. A profile has its own two sets, see
-  Profiles.
+  Profiles, and so does Saved, see Saved's Comments tab.
+
+  Saving comments changed what `s` does in the post view with a comment
+  focused (it saves the comment, not the post), but no hint was wrong: the
+  unfocused set's `s save` still saves the post, and the focused set never
+  had `s`. `?` lists the new meaning.
 - **Responsive:** the left nav shows only when the body is at least 70 columns
   wide, and the right sidebar only at 100 or more.
 
@@ -491,6 +517,11 @@ wrapped message replaces the cards:
   post is hidden, and Hidden when Rising hides every hidden post: **"Nothing
   here yet"** / "Try another sort with 1-4, or another feed with [ and ]".
 
+Saved's Comments tab has its own: with no comment in its list, **"No saved
+comments yet"** / "Press s on a focused comment to save it", centered and
+wrapped the same way, with the box's bottom edge showing `0 comments`. Its
+Posts tab is the feed above and keeps its messages.
+
 In an empty feed, Enter, voting, saving, hiding and `m` do nothing.
 
 ### Profiles (`u`)
@@ -618,9 +649,10 @@ the post view itself looks the same, read or not. It shows:
 - a rule and "Sort by: Best ▾" (decorative),
 - the comment tree, in pre-order (a comment, then its replies, then its next
   sibling). Each reply level adds a `│ ` guide. Each comment shows its
-  author and age, its wrapped body, `▲ score ▼   Reply   Share`, and a
-  trailing guide line. `Reply` opens the composer (see below, and Mouse).
-  `Share` is decorative. Your own comments' action row goes on with
+  author and age, its wrapped body, `▲ score ▼   Reply   Share   ☆ Save`,
+  and a trailing guide line. `Reply` opens the composer (see below, and
+  Mouse). `Share` is decorative. `☆ Save` (`★ Saved` once saved) saves the
+  comment (see Saving comments). Your own comments' action row goes on with
   `   Edit   Delete`, an edited comment's header ends in ` · edited`, and a
   deleted one with replies is a `[deleted]` stub (see Editing and deleting
   your comments).
@@ -648,8 +680,8 @@ post, with the same arithmetic (see Selection behavior). An upvote draws its
 they stay dim. Scores of 1,000 or more are compacted, as on cards. Voting
 never reorders comments ("Sort by: Best" is decorative). Votes are stored on
 the `Comment`, so they last for the session like post votes, and are saved
-on quit like them (see Persistence). `s` and `c`
-always act on the post.
+on quit like them (see Persistence). `s` saves the focused comment too (see
+Saving comments), while `c` always acts on the post.
 
 **Collapsing.** `Enter` toggles collapse on the focused comment, and does
 nothing with no focus. A collapsed comment is two rows: its header with a
@@ -936,8 +968,8 @@ current match needed.
   unfocuses, and the next goes back to the feed, as without a find.
 - Every other key works as without a find: votes on the focused comment,
   `Enter` collapsing (the focused match included; `n`/`p` still visit every
-  match, expanding as needed), `r` and the composer, `s`, `c`, `?` and
-  scrolling.
+  match, expanding as needed), `r` and the composer, `s` (saving the
+  focused match), `c`, `?` and scrolling.
 - The mouse works as without a find (a click on a header focuses it, a click
   on `Reply` replies), and the find stays active.
 
@@ -963,35 +995,41 @@ Like Reddit, a comment you wrote this session (`Comment::mine`) can be
 edited and deleted from the post view, and no other can. No seed comment is
 ever yours, so any reply under one of yours is yours too. Rendered at
 110×30 after editing `short`, deleting `my first take` (which has a reply),
-then `D` on `short` again:
+then `D` on `short` again, scrolled to the bottom:
 
 ```
-│ GROUPS             ││ ▲ 10 ▼   ▤ 10 Comments   ↗ Share   ☆ Save   ···      │╰──────────────────────────────╯
-│ ● w/Engineering    ││ ──────────────────────────────────────────────────── │╭ Trending today ──────────────╮
-│ ● w/RemoteWork     ││ Sort by: Best ▾                                      ││ Mine title                   │
-│ ● w/OfficeLife     ││                                                      ││ w/Engineering · 10 comments  │
-│ ● w/Hackathon      ││ u/ann · 1h ago                                       │╰──────────────────────────────╯
-│ ○ w/Announcements  ││ ann says hi                                          │╭ Popular groups ──────────────╮
-│ ● w/Foodies        ││ ▲ 5 ▼   Reply   Share                                ││ 1  w/Announcements  96k      │
-│ ○ w/DogsOfTheOffice││ │                                                    ││ 2  w/Engineering  48.2k      │
-│ ● w/OncallSurvivors││ [deleted] · just now                                 ││ 3  w/OfficeLife  30.5k       │
-│                    ││ [deleted]                                            ││ 4  w/DogsOfTheOffice  25.1k  │
-│                    ││ │                                                    ││ 5  w/RemoteWork  21.9k       │
-│                    ││ │ u/you · just now                                   │╰──────────────────────────────╯
-│                    ││ │ my follow-up                                       │
-│                    ││ │ ▲ 1 ▼   Reply   Share   Edit   Delete              │
-│                    ││ │ │                                                  │
-│                    ││ u/you · just now · edited                            │
-│                    ││ short, now edited                                    │
-│                    ││ ▲ 1 ▼   Reply   Share   Edit   Delete                │
+│ ⌂ Home             ││ ▲ 10 ▼   ▤ 10 Comments   ↗ Share   ☆ Save   ···      ││ Your personal workit         │
+│ ↗ Popular          ││ ──────────────────────────────────────────────────── ││ frontpage. Come here to      │
+│ ◎ All              ││ Sort by: Best ▾                                      ││ check in with your favorite  │
+│ ☆ Saved            ││                                                      ││ groups.                      │
+│ ⊘ Hidden           ││ u/ann · 1h ago                                       ││                              │
+│                    ││ ann says hi                                          ││          Create Post         │
+│ GROUPS             ││ ▲ 5 ▼   Reply   Share   ☆ Save                       │╰──────────────────────────────╯
+│ ● w/Engineering    ││ │                                                    │╭ Trending today ──────────────╮
+│ ● w/RemoteWork     ││ [deleted] · just now                                 ││ Mine title                   │
+│ ● w/OfficeLife     ││ [deleted]                                            ││ w/Engineering · 10 comments  │
+│ ● w/Hackathon      ││ │                                                    │╰──────────────────────────────╯
+│ ○ w/Announcements  ││ │ u/you · just now                                   │╭ Popular groups ──────────────╮
+│ ● w/Foodies        ││ │ my follow-up                                       ││ 1  w/Announcements  96k      │
+│ ○ w/DogsOfTheOffice││ │ ▲ 1 ▼   Reply   Share   ☆ Save   Edit   Delete     ││ 2  w/Engineering  48.2k      │
+│ ● w/OncallSurvivors││ │ │                                                  ││ 3  w/OfficeLife  30.5k       │
+│                    ││ u/you · just now · edited                            ││ 4  w/DogsOfTheOffice  25.1k  │
+│                    ││ short, now edited                                    ││ 5  w/RemoteWork  21.9k       │
+│                    ││ ▲ 1 ▼   Reply   Share   ☆ Save   Edit   Delete       │╰──────────────────────────────╯
+│                    ││ │                                                    │
+│                    ││ u/fay · 1h ago                                       │
+│                    ││ fay says hi                                          │
+│                    ││ ▲ 5 ▼   Reply   Share   ☆ Save                       │
+│                    ││ │                                                    │
+│                    ││ ··· 5 more comments                                  │
 ╰────────────────────╯╰──────────────────────────────────────────────────────╯
  Delete this comment? (y/n)
 ```
 
 **The action row.** Each of your comments that isn't a stub reads
-`▲ score ▼   Reply   Share   Edit   Delete`: the usual row, then `Edit` and
-`Delete` styled like `Reply` (dim, bold), three blanks apart. Other
-people's comments keep `▲ score ▼   Reply   Share`. A click on `Edit` or
+`▲ score ▼   Reply   Share   ☆ Save   Edit   Delete`: the usual row, then
+`Edit` and `Delete` styled like `Reply` (dim, bold), three blanks apart.
+Other people's comments keep `▲ score ▼   Reply   Share   ☆ Save`. A click on `Edit` or
 `Delete` acts like `e` or `D` on that comment, focusing it first (see
 Mouse). Like every row, it is clipped at narrow widths.
 
@@ -1036,9 +1074,10 @@ rest) don't answer. Ctrl-C still quits. Then:
   (see Data model). `comment_count` goes down by 1, so `··· N more
   comments` stays the same.
 - **With replies:** it becomes a `[deleted]` stub in place, at the same
-  path (`Comment::deleted`, its body emptied). Its header reads
-  `[deleted] · <age>` and its body is one dim row, `[deleted]`. It has no
-  action row (no arrows, score, `Reply`, `Share`, `Edit` or `Delete`), and
+  path (`Comment::deleted`, its body emptied, its `saved` cleared). Its
+  header reads `[deleted] · <age>` and its body is one dim row, `[deleted]`.
+  It has no action row (no arrows, score, `Reply`, `Share`, `☆ Save`, `Edit`
+  or `Delete`), and
   its replies are drawn as usual at their usual depth. `comment_count`
   doesn't change. The stub is focused with `n`/`p` and collapsed like any
   comment (by `Enter` or a click on its header), and its `[+]` header still
@@ -1054,19 +1093,168 @@ rest) don't answer. Ctrl-C still quits. Then:
 - The toast reads `Comment deleted`. `D` on someone else's comment shows
   `You can only delete your own comments`; with no comment focused it does
   nothing.
+- **A saved comment is unsaved** by its delete: removed outright, or a stub
+  whose `saved` is cleared, so it leaves Saved's Comments tab at its next
+  rebuild. Its saved replies stay saved.
 
 **Stubs are no one's.** On a focused stub, `a`/`z` (no vote, no score
 change), `r`, `e`, `D` and `u` are refused with the toast `This comment was
-deleted`. `s`, `m` and `c` still act on the post, and the scrolling keys,
+deleted`. `s` does nothing, not even toast: a stub is never saved, and with
+a comment focused `s` is about the comment, not the post (see Saving
+comments). `m` and `c` still act on the post, and the scrolling keys,
 `n`/`p`, `Enter`, `/` and `?` work as on any comment. A stub never matches a
-find, isn't on u/you's Comments tab and isn't counted in u/you's comment
-karma or comment count. It stays `mine`, so like everything of yours it is
-never saved.
+find, isn't on u/you's Comments tab or Saved's and isn't counted in u/you's
+comment karma or comment count. It stays `mine`, so like everything of yours
+it is never written to the state file.
 
 `e`, `D` and `y` are typed like any printable key in search mode, the
 composer, the find bar and the Create a post form, do nothing in the feed
 and in a profile (`y` does nothing in the post view either, unless `D`
 asked), and are swallowed while the help is open.
+
+### Saving comments (`s`)
+
+Like Reddit's Save under every comment, any comment that isn't a stub can
+be saved, yours included, and saved comments are listed on Saved's
+Comments tab (below).
+
+- **`s`** in the post view (`Mode::Post`, a find active or not) with a
+  comment focused saves or unsaves **that comment**, with the toast
+  `Comment saved` or `Comment unsaved`. With no comment focused it saves or
+  unsaves the post exactly as before (`Post saved` / `Post unsaved`).
+  Before comments could be saved, `s` saved the post even with a comment
+  focused; to save the post now, `Esc` the focus first (or use `s` on its
+  card).
+- **The label.** Every expanded comment that isn't a stub has a save label
+  after `Share` (before `Edit` on yours): `☆ Save`, or `★ Saved` once
+  saved, styled exactly as a card's (dim and bold, or orange and bold). A
+  left click on it, exactly its drawn cells, focuses that comment and saves
+  or unsaves it, as `s` would, with the same toast and no reveal (it is on
+  screen). It is recorded like `Reply` (see Click regions), and works in
+  the post view only.
+- **Stubs** can't be saved: `s` on a focused one does nothing and shows no
+  toast, and they have no label.
+- **Yours** can be saved, for the session only: like everything of yours
+  they never reach the state file (see Persistence). Deleting one unsaves
+  it (see Editing and deleting your comments).
+- **Posts and comments are apart.** Saving a comment never touches its
+  post's `saved`, and saving the post never touches its comments'.
+
+Saving a comment rebuilds nothing, moves no focus but a click's, and
+scrolls nothing. `☆` and `★` were already drawn by cards and compact rows,
+so no new glyph is involved.
+
+### Saved's Comments tab (`t`)
+
+Saved has two tabs, like Reddit's Saved page: **Posts**, which is the Saved
+feed as it always was, and **Comments**. Captured from the real binary in a
+110×24 tmux pane, after saving two comments of the first Home post, then
+`]]]` and `t`:
+
+```
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ◉  workit     ⌕ Search Saved                                                          ● u/you  ✦ 1.3k karma│
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭────────────────────╮╭ Saved ───────────────────────────────────────────────╮╭ Saved ───────────────────────╮
+│ ⌂ Home             ││ Posts 0   Comments 2                                 ││ Your personal workit         │
+│ ↗ Popular          ││ 1 Hot   2 New   3 Top   4 Rising              ▦ Card ││ frontpage. Come here to      │
+│ ◎ All              │╰────────────────────────────────────────── 2 comments ╯│ check in with your favorite  │
+│ ☆ Saved            │╭──────────────────────────────────────────────────────╮│ groups.                      │
+│ ⊘ Hidden           ││ w/Engineering · We deleted 40k lines of dead code a… ││                              │
+│                    ││ ▲ 98 ▼ · u/dana_k · 2h ago   ★ Saved                 ││          Create Post         │
+│ GROUPS             ││ They are resting now.                                │╰──────────────────────────────╯
+│ ● w/Engineering    │╰──────────────────────────────────────────────────────╯╭ Trending today ──────────────╮
+│ ● w/RemoteWork     │╭──────────────────────────────────────────────────────╮│ Hackathon 2026 is happening… │
+│ ● w/OfficeLife     ││ w/Engineering · We deleted 40k lines of dead code a… ││ w/Announcements · 545 comme… │
+│ ● w/Hackathon      ││ ▲ 402 ▼ · u/marco_p · 3h ago   ★ Saved               ││ Biscuit got his own visitor… │
+│ ○ w/Announcements  ││ The best code is no code. Congrats team!             ││ w/DogsOfTheOffice · 406 com… │
+│ ● w/Foodies        │╰──────────────────────────────────────────────────────╯│ Unpopular opinion: most of … │
+│ ○ w/DogsOfTheOffice│                                                        │ w/Engineering · 393 comments │
+│ ● w/OncallSurvivors│                                                        │ New building opens Monday: … │
+│                    │                                                        │ w/Announcements · 332 comme… │
+│                    │                                                        ╰──────────────────────────────╯
+│                    │
+╰────────────────────╯
+ j/k move  t posts  enter open  a/z vote  s save  [/] feed  ? help  q quit
+```
+
+- **The box.** On Saved only, the tab box is one row taller. Its first
+  inner row holds ` Posts N   Comments M`, drawn and clicked exactly like a
+  profile's tabs (`tab_labels` draws both: the active one orange, bold and
+  underlined, the other dim, each label a `Tab` region as far as it is
+  drawn). N is what the Posts tab lists (`view.len()`), M the number of
+  entries in the Comments tab's list. Its second row is the usual one,
+  unchanged: the sort tabs and the view switch, with their regions. The
+  bottom edge names the active tab's count, ` N posts ` or ` M comments `
+  (always plural, as before). Every other feed's box is exactly as before,
+  3 rows with the sort tabs on its only row.
+- **The Posts tab** is the Saved feed as before: the same list, sorts,
+  search, selection, keys, clicks, empty messages and view. Only its footer
+  set is new (below), and `t` goes to Comments.
+- **The Comments tab** lists every saved comment, on every post (hidden
+  posts, and comments under a collapsed one, included), newest first, ties
+  in seed order (by post, then in pre-order), the same order as a profile's
+  Comments tab (`App::saved_comments`). Each entry is drawn like a
+  profile's comment entry (`render_entry`), with two additions on its score
+  row: the comment's author after the score, `▲ 98 ▼ · u/dana_k · 2h ago`,
+  dim like the age, and its save label at the end, `★ Saved` or `☆ Save`,
+  styled as on a card. The label isn't a button: a click anywhere on an
+  entry opens it. Entries look the same in both views. The selected entry
+  has an orange border, and the list scrolls like a profile's.
+- **The list is kept, not live.** `Saved.list` is rebuilt when you go to
+  Saved (by any route: `[`/`]` or the nav, so the count shows on the Posts
+  tab too), when you switch to the Comments tab, and when you come back to
+  it from a post opened from it. Nothing else rebuilds it. So `s` on an
+  entry unsaves it in place (its label turns to `☆ Save`, the count stays)
+  and `s` again saves it back, the way an unsaved card stays in Saved until
+  the next rebuild, and a comment saved in a post opened from the Posts tab
+  only counts once you switch to Comments.
+- **Where the tab lives.** Going to Saved always starts on the Posts tab
+  with the Comments selection at the top. Switching tabs keeps the
+  Comments selection (as an index, clamped to the rebuilt list) for as long
+  as you stay on Saved. Leaving Saved forgets both. The Create a post form
+  and the help leave them alone, and the only trip that leaves the tab and
+  comes back to it is into a post opened from it (and a profile opened from
+  that post).
+- **Opening a comment.** `Enter`, or a click on an entry, opens its post in
+  the post view as a profile's comment entry does: the post marked read,
+  that comment focused and revealed like `n`, nothing collapsed, no find,
+  scroll 0. That post view is an ordinary one, and every key and click acts
+  on that post (`a`, `s`, `r`, `e`/`D`, `n`/`p`, `/`, the poll digits,
+  `u`), whatever the feed selects. Its last step back (`q`, `Backspace`, or
+  the `Esc` after the find and the focus are cleared) lands on Saved's
+  Comments tab, the list rebuilt and the selection **on the comment you
+  opened**, wherever its path has moved (a reply you posted above it, a
+  comment of yours deleted before it), if it is still saved; otherwise at
+  the same index, clamped to the list. `u` there opens a profile whose way
+  back is that post, and from there back again lands on the Comments tab
+  the same way. The feed's `view`, `selected` and `offset` are untouched
+  throughout.
+- **Keys and clicks** are listed under Key bindings and Mouse. In short:
+  movement, `Enter`, `a`/`z`, `s` and `c` act on the list; `t` goes to
+  Posts; `/`, `1`-`4` and `Tab` (and a click on a sort tab or the search
+  box) go to Posts first, then search or sort it; `v`, `?`, `C`, `q`, `[`/`]`
+  and `Esc` (clearing a kept search, as the header offers) work as in the
+  feed; `h`, `m`, `J` and `u` do nothing.
+- **Empty.** With nothing in the list: **"No saved comments yet"** / "Press
+  s on a focused comment to save it" (see Empty feed). `Enter`, `a`, `z`,
+  `s` and `c` then do nothing.
+- **Footer.** Saved's two tabs have sets of their own, so `t` names where
+  it goes. Posts: `a/z vote`, `1-4 sort`, `[/] feed`, `/ search`, `s save`,
+  `t comments`, `? help`, `q quit` (76 columns): the plain feed set with
+  `t comments` (12), which would have made 84, so it leaves out `h hide`
+  (8). On Saved every post is one you chose to keep, and hiding it takes it
+  out of Saved altogether, so it is the hint least wanted there; `?` lists
+  `h`. With a kept search the kept-search set shows instead, as on every
+  feed. Comments: `j/k move`, `t posts`, `enter open`, `a/z vote`,
+  `s save`, `[/] feed`, `? help`, `q quit` (75): moving to a comment,
+  opening it and `s` are what the tab is for. It leaves out `1-4 sort` and
+  `/ search` (they only go to the Posts tab first), `c` (only a toast, as
+  in every set), `v view` (entries look the same in both views, as on a
+  profile's Comments tab) and `C create` (no feed set has room for it).
+  Both fit 80 columns in both views. A post opened from the tab shows the
+  post view's sets.
+- It draws without panicking down to 1×1, and uses no new glyph.
 
 ### Create a post (`C`)
 
@@ -1207,17 +1395,17 @@ right after `?` on the frontpage:
 │ ○ w/Announcements  │   C              create a post                                  │TheOffice · 406 com… │
 │ ● w/Foodies        │   enter          open the post                                  │r opinion: most of … │
 │ ○ w/DogsOfTheOffice│   u              open the author's profile                      │ering · 393 comments │
-│ ● w/OncallSurvivors│   1-4            sort by Hot, New, Top, Rising                  │ding opens Monday: … │
-│                    │   Tab            next sort                                      │cements · 332 comme… │
-│                    │   [/]            previous / next feed                           │─────────────────────╯
-│                    │   /              search, editing a kept search                  │
-╰────────────────────╰──────────────────────────────────────────────────── 1-18 of 114 ╯
+│ ● w/OncallSurvivors│   t              switch between Posts and Comments, on Saved    │ding opens Monday: … │
+│                    │   1-4            sort by Hot, New, Top, Rising                  │cements · 332 comme… │
+│                    │   Tab            next sort                                      │─────────────────────╯
+│                    │   [/]            previous / next feed                           │
+╰────────────────────╰──────────────────────────────────────────────────── 1-18 of 134 ╯
  j/k scroll  g/G top/bottom  ?/esc close
 ```
 
-- **One table.** Everything in the box comes from `HELP` in `ui.rs`: ten
-  sections (Feed, Post view, Profile, Search mode, Composer, Find in
-  comments, Create a post, Mouse, This help, Anywhere for Ctrl-C), each a list of rows, each row its keys (shown joined by `, `) and
+- **One table.** Everything in the box comes from `HELP` in `ui.rs`: eleven
+  sections (Feed, Post view, Profile, Saved comments, Search mode, Composer,
+  Find in comments, Create a post, Mouse, This help, Anywhere for Ctrl-C), each a list of rows, each row its keys (shown joined by `, `) and
   what they do. It mirrors "Key bindings" and "Mouse" below, so change them
   together. A test fails if a key of any footer hint set is missing from its
   mode's section, so the footer can't name a key the help doesn't explain.
@@ -1232,10 +1420,18 @@ right after `?` on the frontpage:
   comment`) and `D` (`delete your focused comment, y to confirm`), and
   Mouse `click Edit` and `click Delete`. Post view lists `1-9` (`vote for
   that option of an open poll, once`), and Mouse `click option` (`vote for
-  it in an open poll, like its digit`). None of the new rows is wider than
-  the old widest, so the box is still 67 columns.
+  it in an open poll, like its digit`). Post view's `s` row says `save /
+  unsave the focused comment, or the post`; Feed lists `t` (`switch between
+  Posts and Comments, on Saved`); Saved comments lists every key of Saved's
+  Comments tab (`j/k`, `↓/↑`, `PgDn/PgUp`, `g/G`, `Home/End`, `t`, `enter`,
+  `a/z`, `s`, `c`, `1-4`, `Tab`, `/`, `esc`, `v`, `C`, `[/]`, `?`, `q`);
+  Mouse lists `click ☆ Save` (`save / unsave that comment, like s`), and
+  `click tab` and `click entry` mention Saved's tabs and entries. None of
+  the new rows is wider than the old widest, so the box is still 67
+  columns.
 - **Order.** The section for the mode it was opened from comes first (Feed,
-  Post view or Profile; a post opened from a profile is the post view),
+  Post view, Profile, or Saved comments on Saved's Comments tab; a post
+  opened from a profile or from that tab is the post view),
   then the others in table order. It never opens from search mode, the
   composer, the find bar or the Create a post form, which type `?` like any
   other printable key. A blank line separates
@@ -1255,8 +1451,8 @@ right after `?` on the frontpage:
   it to the content height and writes it back on every frame, as in the post
   view, so `G` then `k` moves at once, and after a resize the scroll fits the
   new box: never past the last line, and none at all when everything fits. When there is more than fits, the bottom border
-  shows the lines in view, `1-18 of 114` at 80×24. The 114 lines fit whole
-  from 120 rows.
+  shows the lines in view, `1-18 of 134` at 80×24. The 134 lines fit whole
+  from 140 rows.
 - **Modal.** The help sits on top of the mode and leaves it alone. Closing
   it returns to exactly the screen it was opened from: mode, feed, sort,
   kept search, selection, `offset`, view, post scroll, focus and collapse,
@@ -1284,7 +1480,7 @@ right after `?` on the frontpage:
 struct Group   { name, description, members, online, joined: bool }
 struct Comment { author: &'static str, body: Cow<'static, str>, score,
                  hours_ago, replies: Vec<Comment>, vote: Vote,
-                 mine: bool, edited: bool, deleted: bool }
+                 mine: bool, edited: bool, deleted: bool, saved: bool }
 struct Post    { group: usize, author: &'static str,
                  title: Cow<'static, str>, body: Cow<'static, str>,
                  flair: Option<&str>, score, hours_ago, comment_count: u32,
@@ -1336,9 +1532,15 @@ enum Vote { Up, None /* default */, Down }
   last frame's click regions (plus the copy of the thread in `Find.before`
   while the find bar is open, when no comment can be written or deleted;
   Enter empties it; `App.deleting` while `D` asks, when the next event
-  answers before anything can move; and the post view a profile was opened
-  from, kept whole in `Origin::Post` to go back to). A profile's Comments tab holds no path: its
-  selection and scroll are indices into a list worked out afresh. The find's matches aren't among them: they are worked out from the
+  answers before anything can move; the post view a profile was opened
+  from, kept whole in `Origin::Post` to go back to; and the comment opened
+  from Saved's Comments tab, `Saved.comment`, which the submit and the
+  delete shift too). A profile's Comments tab holds no path: its
+  selection and scroll are indices into a list worked out afresh. Saved's
+  Comments list (`Saved.list`) does hold paths, but it is only read on
+  that tab, which can't write or delete a comment, and it is rebuilt every
+  time you come back to it, before anything reads it; on the Posts tab only
+  its length (the `Comments M` count) is read. The find's matches aren't among them: they are worked out from the
   tree each time, and the current match is `Thread.focus`. Before anything
   reads them again, the submit
   calls `Thread::make_room(at)`, which, for the new comment's path `at` =
@@ -1376,7 +1578,9 @@ enum Vote { Up, None /* default */, Down }
   It also clears a find that has no match left (the open one, and one kept
   in `Origin::Post` on the same post), and drops the click regions, as a
   submit does. A stub moves no path, so only the profile, the find and the
-  regions need it.
+  regions need it. On a post opened from Saved's Comments tab, the opened
+  comment's path (`Saved.comment`) is unshifted the same way, and forgotten
+  when it was removed, so going back keeps the selection's index instead.
 - **Comment text.** `author` stays `&'static str`: seed authors are literals
   and yours is the constant `YOU` (`"you"`, the same one the header draws as
   `u/you`). `body` is a `Cow<'static, str>`: `Borrowed` for the seed, so the
@@ -1395,6 +1599,13 @@ enum Vote { Up, None /* default */, Down }
   profiles, karma, find, the refused keys), and `mine` still keeps it and
   its replies out of the state file. `Comment::editable` (`mine` and not
   `deleted`) is what `e`, `D` and the `Edit`/`Delete` labels need.
+- **`saved` on a comment** is set and cleared by `s` on the focused comment
+  (or its `☆ Save` label, or `s` on Saved's Comments tab), never by the
+  post's own `saved`, which it never touches either. A stub never has it:
+  the delete that makes one clears it, and `s` refuses one. It decides what
+  Saved's Comments tab lists when it is rebuilt, and nothing else (no feed
+  depends on it). A seeded comment's is saved like its vote; yours, like
+  everything of yours, only lasts the session.
 - **Post text.** `author` stays `&'static str`, as for comments: seed authors
   are literals and yours is `YOU`. `title` and `body` are
   `Cow<'static, str>`, for the same reasons as `Comment::body`: `Borrowed`
@@ -1425,10 +1636,10 @@ enum Vote { Up, None /* default */, Down }
   `.closed()` closes it; `total`, `votable` (open, no choice) and
   `percent` (see Polls) are the arithmetic everything else uses.
 - **Comments are built with `c(…)`** (and `.with(replies)`), which sets
-  `vote` to `Vote::None` and `mine`, `edited` and `deleted` to false, and
-  keeps the seed as readable as before. The tests use the same helpers.
-  `Comment::yours(body)` builds one of yours: `u/you`, `hours_ago` 0,
-  `vote` `Up`, `score` 1, `mine`, not edited or deleted.
+  `vote` to `Vote::None` and `mine`, `edited`, `deleted` and `saved` to
+  false, and keeps the seed as readable as before. The tests use the same
+  helpers. `Comment::yours(body)` builds one of yours: `u/you`, `hours_ago`
+  0, `vote` `Up`, `score` 1, `mine`, not edited, deleted or saved.
 - **Ages:** stored as `hours_ago`, not timestamps, so ordering and the tests
   are deterministic.
 - **Groups:** 8 groups. Six start joined: Engineering, RemoteWork, OfficeLife,
@@ -1437,7 +1648,7 @@ enum Vote { Up, None /* default */, Down }
   feed, but not in Home. `J` on a group's feed joins or leaves it.
 - **Posts:** 24, built as `Post { …, ..Default::default() }` literals. Every
   name in the seed data is invented. None starts saved, hidden, read or
-  `mine`. Three have a poll (two open, one closed), none voted on. Yours
+  `mine`, and no comment starts saved. Three have a poll (two open, one closed), none voted on. Yours
   are appended after them while running.
 - **`hidden`** decides which feeds list the post (see Feeds) and keeps it out
   of Trending today. Its score, votes, comments and save work as usual while
@@ -1450,14 +1661,14 @@ enum Vote { Up, None /* default */, Down }
 
 | Field | Meaning |
 |---|---|
-| `groups`, `posts` | seed data, with the state file applied by `main` before the first frame. `posts` is mutated in place by votes, saves, hides, reads (opening a post, `m`), the comments you write (inserted into `comments`, and `comment_count` + 1), your edits (a new `body`, `edited`) and deletes (a comment removed with `comment_count` down as many, or turned into a stub), and your poll votes (an option's `votes` + 1 and the poll's `choice`), and grows by the posts you write (appended, so no index changes); `groups[g].joined` by `J` |
+| `groups`, `posts` | seed data, with the state file applied by `main` before the first frame. `posts` is mutated in place by votes, saves (of posts and of comments), hides, reads (opening a post, `m`), the comments you write (inserted into `comments`, and `comment_count` + 1), your edits (a new `body`, `edited`) and deletes (a comment removed with `comment_count` down as many, or turned into a stub), and your poll votes (an option's `votes` + 1 and the poll's `choice`), and grows by the posts you write (appended, so no index changes); `groups[g].joined` by `J` |
 | `view: Vec<usize>` | indices into `posts` after feed filter, search and sort. Changed only by a rebuild, except that `h` removes the card it takes out of the feed (see Selection behavior). Marking a post read or unread never changes it |
 | `selected` | index into `view` |
 | `offset` | first card (or compact row) drawn. Maintained by the renderer (see Scrolling) |
 | `density: Density` | `Card` (the default) or `Compact`. Toggled by `v` and the view switch, never by a rebuild, and not saved |
 | `sort: Sort` | `Hot`, `New`, `Top`, `Rising`. Set to `New` by posting |
 | `feed: Feed` | `Home`, `Popular`, `All`, `Saved`, `Hidden`, `Group(usize)`. Set to the post's group by posting |
-| `mode: Mode` | `Feed`, `Search`, `Profile` (a profile, see `profile`), `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open, answering or, with `editing` set, editing; `scroll` is the shrunk viewport's, which a submit or a save carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to), `Create` (the Create a post form in place of the feed column; the feed underneath is left alone, so Esc returns to it as it was). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft` (and whether it edits in `editing`, so `Mode::Compose` keeps its shape), the `D` question in `deleting`, the find in `find`, the form in `form`, the profile in `profile`. The post the post view shows is `shown_index()`: `profile.open` when set, else `view[selected]` |
+| `mode: Mode` | `Feed`, `Search`, `Profile` (a profile, see `profile`), `Post { scroll: u16 }`, `Compose { scroll: u16, restore: u16 }` (the post view with the composer open, answering or, with `editing` set, editing; `scroll` is the shrunk viewport's, which a submit or a save carries on, and `restore` the post view's scroll from before it opened, which Esc goes back to), `Find { scroll: u16, restore: u16 }` (the post view with the find bar open; the same pair, which Enter carries on and Esc goes back to), `Create` (the Create a post form in place of the feed column; the feed underneath is left alone, so Esc returns to it as it was). `scroll` is clamped, and moved to reveal a newly focused comment, by the renderer. `Mode` stays `Copy`: the draft lives in `draft` (and whether it edits in `editing`, so `Mode::Compose` keeps its shape), the `D` question in `deleting`, the find in `find`, the form in `form`, the profile in `profile`. The post the post view shows is `shown_index()`: `profile.open` when set, else `saved.open` when set (`base_post`), else `view[selected]` |
 | `query: String` | search text, raw as typed. Kept after leaving search mode with Enter. Cleared by posting |
 | `search: Query` | `query` parsed into free-text terms and filters (`groups`, `authors`, `flairs` and `states`, the `is:` values: `read`, `unread` and `poll` match). Re-parsed on every rebuild of `view`, and used both to filter and to highlight |
 | `help: Option<Help>` | the `?` overlay: `None` when closed (at startup), else `Help { scroll: u16 }`. While it is open, keys and clicks go to it and `mode` is left as it was. `scroll` is clamped by the renderer. Not saved |
@@ -1467,8 +1678,9 @@ enum Vote { Up, None /* default */, Down }
 | `deleting: Option<CommentPath>` | while `D` (or a `Delete` click) asks `Delete this comment? (y/n)`: the comment asked about, always the focused one. Taken by the next key press, left click or wheel event, and only `y` deletes. Not saved |
 | `find: Option<Find>` | find in comments: `None` with no find, else `Find { text, before }`, while the bar is open (`Mode::Find`) or the find is active (the post view, after Enter on a match). `text` is raw as typed, at most `MAX_FIND_CHARS` = 100 chars. `before` is the thread from when `/` opened the bar, for Esc, and empty once the bar closes. The matches and the current match aren't stored (see Find in comments). Cleared when a post is opened and when you go back to the feed or a profile; moved into `Origin::Post` when `u` opens a profile from the post view, and back when you return. Not saved |
 | `form: PostForm` | the Create a post form: `group` (an index into `groups`), `title` and `body` (raw as typed, at most `MAX_TITLE_CHARS` = 300 and `MAX_BODY_CHARS` = 2000 chars) and `field: Field` (`Title`, the default, or `Body`), the focused one. Set afresh when the form opens (empty, on the starting group) and reset to the default on Esc and on a post. Only used in `Mode::Create`. Not saved |
-| `thread: Thread` | the open post's comment state: `focus: Option<CommentPath>`, `collapsed: HashSet<CommentPath>` (see Data model, and how a submit or a delete shifts both) and `reveal: bool` (set when `focus` moves by `n`/`p`, a submit or a delete, cleared by the renderer once it has scrolled). Reset to the default whenever a post is opened, except that `Enter` on a profile's comment focuses it and asks for a reveal, with nothing collapsed. Moved into `Origin::Post` when `u` opens a profile from the post view. Only read in the post view and the composer |
+| `thread: Thread` | the open post's comment state: `focus: Option<CommentPath>`, `collapsed: HashSet<CommentPath>` (see Data model, and how a submit or a delete shifts both) and `reveal: bool` (set when `focus` moves by `n`/`p`, a submit or a delete, cleared by the renderer once it has scrolled). Reset to the default whenever a post is opened, except that `Enter` on a profile's comment, or on an entry of Saved's Comments tab, focuses it and asks for a reveal, with nothing collapsed. Moved into `Origin::Post` when `u` opens a profile from the post view. Only read in the post view and the composer |
 | `profile: Option<Profile>` | the open profile, also while a post opened from it is shown: `Profile { author, tab, posts, comments, origin, open }`. `tab` is `ProfileTab::Posts` or `Comments`; `posts` and `comments` are each tab's `Spot { selected, offset }`, indices into its list, `offset` maintained by the renderer; `origin` is the one return point, `Origin::Feed` or `Origin::Post { scroll, thread, find }` (the post view it was opened from, whole, its paths kept valid across a submit or a delete on the same post); `open` is the post opened from the profile (an index into `posts`) while the post view shows it, else `None`. The lists themselves aren't stored (see Profiles). `None` in the feed and in a post view opened from the feed. Not saved |
+| `saved: Saved` | Saved's tabs: `tab` (`ProfileTab::Posts`, the default, or `Comments`), the Comments tab's kept `list` (`(post, path)` pairs, see `App::saved_comments`), its `spot` (`Spot`, `offset` maintained by the renderer), `open` (the post opened from the Comments tab, an index into `posts`, while the post view or a profile opened from it shows it) and `comment` (the opened comment's path in it, shifted by a submit and a delete there, `None` once removed). Reset to the default by every feed change (`set_feed`), with `list` built afresh when the new feed is Saved. `list` is rebuilt only then, on a switch to the Comments tab and on coming back from `open` (see Saved's Comments tab). Not saved |
 | `status: Option<&'static str>` | toast text. Every toast in it is a fixed string. Cleared on the next key press, left click or wheel event |
 | `match_toast: Option<(usize, usize)>` | the `Match k of N` toast after `n`/`p` with a find active, kept apart so `status` stays a fixed string. Shown and cleared like `status`, which wins if both are set (they never are) |
 | `karma: u32` | fixed at 1,337 (shown as `1.3k`). Votes don't change it |
@@ -1486,13 +1698,17 @@ Hidden first leaves out hidden posts, then applies its own rule.
   filter only and doesn't force Hot.
 - **All:** every post.
 - **Saved:** posts with `saved` set, from any group, joined or not, that
-  aren't hidden.
+  aren't hidden. That is Saved's Posts tab; its Comments tab lists saved
+  comments, from `Saved.list` rather than `view` (see Saved's Comments
+  tab).
 - **Hidden:** every post with `hidden` set, saved or not, from any group.
   Sorts and search apply as in any other feed.
 - **Group(g):** posts in group `g`, whether or not you've joined it.
 
 `[` and `]` cycle Home → Popular → All → Saved → Hidden → each group in seed
-order, wrapping in both directions.
+order, wrapping in both directions. Every feed change goes through
+`set_feed`, which forgets Saved's tabs, so arriving on Saved always shows
+its Posts tab.
 
 ### Sorts (what order they're in)
 
@@ -1630,6 +1846,21 @@ current feed and sort, and the view updates on every keystroke.
   the cursor would lose your place.
 - **Comment votes follow the same rules.** Posts and comments share one
   function for the arithmetic, and comments are never reordered.
+- **Saving a comment rebuilds nothing.** Not `view`, and not Saved's
+  Comments list either: an entry unsaved on that tab stays, showing
+  `☆ Save`, until the list is rebuilt (going to Saved, switching to the
+  tab, or coming back to it from a post opened from it), as an unsaved
+  card stays in the Posts tab until the next rebuild. Switching tabs keeps
+  the Comments selection as an index, clamped to the rebuilt list.
+- **Going back to Saved's Comments tab finds the comment you opened.**
+  `Saved.comment` follows the opened comment's path through a submit
+  (`shift`) and a delete (`unshift`) on that post, made in the post view or
+  in a post opened from a profile opened from it. Coming back rebuilds the
+  list and selects the entry with that post and path; when there is none
+  (the comment was unsaved, removed, or left as a stub, whose `saved` is
+  cleared) the selection keeps its index, clamped to the list, and the
+  scroll is clamped to the selection. The feed's `view`, `selected` and
+  `offset` are never touched, as with a profile.
 - **Poll votes touch nothing else.** A vote in a poll changes only that
   poll: not the post's score or vote, not its read state, and not `view`,
   `selected` or `offset`. `is:poll` doesn't depend on votes, so no kept
@@ -1693,7 +1924,8 @@ Persistence).
 | `g`/`Home`, `G`/`End` | first / last card | top / bottom |
 | `a` / `z` | upvote / downvote | same, for the focused comment, or the post with none focused. On a stub: no vote, the toast `This comment was deleted` |
 | `n` / `p` | — | focus next / previous visible comment. With a find active: the next / previous match, wrapping, with a `Match k of N` toast |
-| `s` | save / unsave (toast) | same, always for the post |
+| `s` | save / unsave (toast) | save / unsave the focused comment (toast: `Comment saved` / `Comment unsaved`), or the post with none focused (`Post saved` / `Post unsaved`). On a stub: nothing, no toast. (It used to save the post even with a comment focused; see Saving comments) |
+| `t` | on Saved, switch between its Posts and Comments tabs (see Saved's Comments tab); elsewhere nothing | — |
 | `h` | hide / unhide (toast: `Post hidden` / `Post unhidden`). Does nothing in an empty feed | — |
 | `m` | mark read / unread (toast: `Marked read` / `Marked unread`). Does nothing in an empty feed. Never rebuilds the feed | same, for the open post, focused comment or not |
 | `J` | join / leave the group (toast). Only on a group feed, with or without a kept search | — |
@@ -1745,7 +1977,32 @@ on a card's action row stays decorative.
 In an empty tab, `Enter`, `a`, `z`, `s`, `m` and `c` do nothing. A post
 opened from a profile takes the post view's keys above, with "back to feed"
 meaning back to the profile, and `u` there opening the new profile in place
-of the old one.
+of the old one. Comments can't be saved from a profile's Comments tab: `s`
+does nothing there, as before.
+
+**Saved's Comments tab** (see Saved's Comments tab; its Posts tab takes the
+feed's keys above):
+
+| Key | Saved's Comments tab |
+|---|---|
+| `j`/`↓`, `k`/`↑` | select the next / previous entry |
+| `PgDn` / `PgUp` | move 5 entries |
+| `g`/`Home`, `G`/`End` | first / last entry |
+| `t` | switch to the Posts tab |
+| `Enter` | open the comment in its post, marking it read, focused and revealed like `n`, nothing collapsed; going back lands here, on it |
+| `a` / `z` | upvote / downvote the selected comment, the usual arithmetic, nothing re-sorted |
+| `s` | save / unsave the selected comment (toast: `Comment saved` / `Comment unsaved`); the entry stays until the list is rebuilt |
+| `c` | "Link copied to clipboard!" toast |
+| `/` | switch to the Posts tab, then enter search mode there |
+| `1`-`4` / `Tab` | switch to the Posts tab, then set / cycle its sort |
+| `v`, `?`, `C`, `[` / `]`, `q` | as in the feed (`[`/`]` leave Saved, forgetting the tab) |
+| `Esc` | clear a kept search (it only ever filters the Posts tab), as in the feed |
+| Ctrl-C | quit, as everywhere |
+| anything else | nothing: `h`, `m`, `J`, `u`, the digits `5`-`9`, `n`, `p`, `r`, `e`, `D`, `y`, Space and Backspace included |
+
+In an empty tab, `Enter`, `a`, `z`, `s` and `c` do nothing. A post opened
+from the tab takes the post view's keys, with "back to feed" meaning back
+to the tab.
 
 **Search mode:**
 
@@ -1855,17 +2112,20 @@ focus, collapse, reply or scroll. `handles_mouse` is that rule, and
 | a compact row: any cell of it, the meta and blanks included | select it and open it, like `Enter`, which marks it read | — |
 | a compact row's `▲` / `▼` | select it and vote, like `a` / `z`. Doesn't open the post or re-sort | — |
 | a compact row's `☆` / `★` | select it and save / unsave (toast), like `s` | — |
-| a sort tab, its number or label | like its digit, `1`-`4` | not drawn |
+| a sort tab, its number or label | like its digit, `1`-`4` (on Saved's Comments tab, after switching to the Posts tab) | not drawn |
+| on Saved, a tab label, `Posts N` or `Comments M` | switch to that tab, like `t` (the active one: nothing) | not drawn |
 | the view switch (`▦ Card` / `≡ Compact`), where drawn | toggle the view, like `v` | not drawn |
 | a nav entry's row (`⊘ Hidden` included) | switch to that feed, as `[`/`]` would landing on it. A kept search stays. The current feed: nothing, so the view and selection stay | — |
-| the header search box | enter search mode, like `/` | — |
+| the header search box | enter search mode, like `/` (on Saved's Comments tab, after switching to the Posts tab) | — |
 | the sidebar's "Create Post" button (Home, Popular, All, Saved, Hidden), exactly its 13 drawn cells | open the Create a post form, like `C` | drawn, does nothing |
 | a comment's header row (`u/<author> · <age>`, `[+]` headers included), across the post box | not drawn | focus it. If it is already focused, collapse / expand it, like `Enter` |
 | a comment's `Reply` label, exactly its 5 cells | not drawn | focus that comment and open the composer for it, in one click, like `r`. On the focused comment it just opens the composer |
+| a comment's `☆ Save` / `★ Saved` label, exactly its drawn cells (6 or 7) | not drawn | focus that comment and save / unsave it (toast), like `s` on it. Never the post |
 | the `Edit` label on one of your comments, exactly its 4 cells | not drawn | focus that comment and open the composer to edit it, like `e` |
 | the `Delete` label on one of your comments, exactly its 6 cells | not drawn | focus that comment and ask `Delete this comment? (y/n)`, like `D` |
 | an option's row of a votable poll (`[k] <label>`), exactly its drawn cells | not drawn | vote for that option, like its digit `k`. Once the results show (you voted, or the poll is closed), the rows aren't clickable |
-| the wheel, anywhere | select the next / previous card or row, like `j` / `k` | scroll 3 lines, clamped like `j` / `k` |
+| the wheel, anywhere | select the next / previous card or row, like `j` / `k` (on Saved's Comments tab, the entry) | scroll 3 lines, clamped like `j` / `k` |
+| on Saved's Comments tab, any cell of an entry, its border and save label included | open it, like `Enter` | — |
 
 In a profile:
 
@@ -1891,15 +2151,15 @@ horizontal scroll) are ignored here too, and cause no redraw.
 row, every border outside a card, the logo, the user and karma, the sidebar
 apart from "Create Post" (the group feeds' Join button included, which
 stays unclickable: `J` toggles it) and the footer. In the post view only comment
-headers, the `Reply`, `Edit` and `Delete` labels and a votable poll's option
-rows are clickable: the poll's header and result rows, bodies,
+headers, the `Reply`, `☆ Save`, `Edit` and `Delete` labels and a votable
+poll's option rows are clickable: the poll's header and result rows, bodies,
 the rest of the action rows (the arrows, the blanks and `Share`, which
 stays decorative), a stub's `[deleted]` row, the post itself, the nav and
 the search box do nothing. The nav isn't drawn below 70 columns, and then
 nothing in it is clickable.
 
 A click never scrolls by itself. Focusing a comment by clicking its header
-(or its `Delete` label) doesn't set `Thread.reveal`, since it is already on
+(or its `Delete` or `☆ Save` label) doesn't set `Thread.reveal`, since it is already on
 screen. A click on `Reply` or `Edit` opens the composer, and that may scroll, by the least amount that
 keeps the comment's header above the composer (see the composer in Post
 view). Esc then restores the scroll from before the click. Collapsing by click
@@ -1915,11 +2175,12 @@ drawing order, and `max_scroll`, the scroll clamp of what the wheel scrolls
 first three), `Sort(Sort)`, `Density` (the view switch), `Feed(Feed)`,
 `Search`, `Comment(CommentPath)`, `Reply(CommentPath)`, `Edit(CommentPath)`,
 `Delete(CommentPath)` (the labels on your comments' action rows),
+`SaveComment(CommentPath)` (a comment's `☆ Save` label),
 `PollOption(post, option)` (a votable poll's option row, by index into
 `posts` and into its options), `Tab(ProfileTab)`
-(a profile's tab label), `Entry(i)` (a comment entry, by index into the
-Comments tab's list), `CreatePost` (the sidebar's button) or `Help` (the
-help's box). A click takes the last region containing the cell,
+(a profile's tab label, or Saved's), `Entry(i)` (a comment entry, by index
+into a profile's Comments list, or into Saved's on its Comments tab),
+`CreatePost` (the sidebar's button) or `Help` (the help's box). A click takes the last region containing the cell,
 so a card's arrows and Save label, and a compact row's arrows and star,
 recorded after the card or row, win over it.
 
@@ -1957,6 +2218,17 @@ recorded after the card or row, win over it.
   to the text area at narrow widths, none when cut off, in the post view
   only, and only on your comments that aren't stubs (a stub has no action
   row, so no `Reply` either).
+- `SaveComment` is recorded exactly as `Reply` is too, on every comment
+  that has an action row (none on stubs or collapsed comments): its
+  columns (`Actions.save`, 6 for `☆ Save`, 7 for `★ Saved`) come from the
+  same row, only the drawn cells count, clipped to the text area, none when
+  cut off, in the post view only. A click on a region left from an earlier
+  frame does nothing when the comment is no longer visible or is now a
+  stub.
+- Saved's `Tab` regions are on the tab box's first row, from the same
+  `tab_labels` as a profile's, and its sort tabs and view switch on the
+  second; on its Comments tab every drawn entry is an `Entry` region, as on
+  a profile's, and the save label on it is none of its own.
 - `PollOption` is recorded only on the option rows of a poll that takes
   your vote, only in the post view itself: unlike `Reply`, never while the
   composer or the find bar is open. It covers exactly the cells the row
@@ -1966,8 +2238,10 @@ recorded after the card or row, win over it.
   rows record nothing, so once you vote the next frame has no option
   regions.
 - `on_mouse` decides what a target does from the mode: card, author, sort,
-  view switch, nav, search and `CreatePost` targets only act in the feed,
-  `Comment`, `Reply`, `Edit`, `Delete` and `PollOption` only in the post view (a find
+  view switch, nav, search and `CreatePost` targets only act in the feed
+  (the card targets only off Saved's Comments tab, and `Tab` and `Entry`
+  only on Saved, `Entry` only on its Comments tab), `Comment`, `Reply`,
+  `SaveComment`, `Edit`, `Delete` and `PollOption` only in the post view (a find
   active or not: it stays active), `Tab`, `Entry` and the card targets in a profile
   (`on_profile_click`, the card targets only on Posts and `Entry` only on
   Comments), and nothing in search mode, the composer, the find bar or the
@@ -2012,13 +2286,14 @@ debug build at that size.
 ## Persistence (`src/state.rs`)
 
 Your vote on each post and on each comment, each post's `saved`, `hidden`
-and `read` flags, your vote in each poll and each group's `joined` flag are
-kept in a small text file between runs. Nothing else is: every run starts on Home, Hot, at the top,
+and `read` flags, each comment's `saved` flag, your vote in each poll and
+each group's `joined` flag are kept in a small text file between runs. Nothing else is: every run starts on Home, Hot, at the top,
 with no query, focus, collapse or toast, the help and the form closed, no
-profile open, and with the seed's posts and comment trees. Profiles add
+profile open, on Saved's Posts tab whenever Saved is reached, and with the
+seed's posts and comment trees. Profiles and Saved's Comments tab add
 nothing to the file and don't change its format or version: a vote, save
-or read made from a profile, or in a post opened from one, sets the same
-field as from the feed and is saved the same way.
+or read made from a profile or that tab, or in a post opened from one,
+sets the same field as from the feed and is saved the same way.
 
 **Your posts and comments are never saved.** The posts and comments you
 write last for the session only (see Non-goals). `items`, the one list of
@@ -2031,7 +2306,7 @@ never by the author's name. From that:
 - no record is ever written for one of your posts or comments: not a post's
   key, the upvote it starts with, any vote you cast on it, its save, hide
   or read state, nor any comment on it or vote on one; not a comment's
-  text, its upvote or any vote on it;
+  text, its upvote, any vote on it or its save;
 - writing posts and comments changes nothing in the file. The records come
   in seed order; your posts are appended after the seed and skipped, and
   inserting your comments doesn't change the relative order of the seeded
@@ -2068,8 +2343,9 @@ path `items` finds for that key then.
 **What is stored.** Only differences from the seed: a group whose `joined`
 differs from the seed's (both joining an unjoined group and leaving a joined
 one), each saved post, each hidden post, each read post, each post whose
-poll you voted on, and each post or comment with a vote. The seed has no
-votes, saves, hidden or read posts, and no poll votes (tests check it). An entry you undo (vote again, unsave, unhide, mark unread,
+poll you voted on, each saved comment, and each post or comment with a
+vote. The seed has no votes, saves (of posts or comments), hidden or read
+posts, and no poll votes (tests check it). An entry you undo (vote again, unsave, unhide, mark unread,
 re-join) isn't written by the next save, so it doesn't come back. Scores are
 not stored: a post's or comment's `score` already includes your vote, so the
 file keeps the vote and loading applies it to the seed score with `cast`'s
@@ -2105,7 +2381,8 @@ every key in the real seed is unique, so this only matters if a duplicate is
 added.
 
 **Format.** UTF-8 text. The first line is the version, `workit-state 1`,
-`workit-state 2`, `workit-state 3` or `workit-state 4` (see Versions).
+`workit-state 2`, `workit-state 3`, `workit-state 4` or `workit-state 5`
+(see Versions).
 Every other line is one record: tab-separated fields, ending in a newline. In each field, `\` is
 written `\\`, a tab `\t`, a newline `\n` and a carriage return `\r`, and
 everything else as is (`=` and non-ASCII included), so any string
@@ -2121,18 +2398,23 @@ saved	OfficeLife	priya_r	PSA: the espresso machine on floor 3 is FIXED
 ```
 
 - `group`, `joined` or `left`, the group's name.
-- `saved`, then the post's key (3 fields).
-- `hidden`, then the post's key (3 fields). Only in a `workit-state 2` or
-  `workit-state 3` file.
-- `read`, then the post's key (3 fields). Only in a `workit-state 3` or
-  `workit-state 4` file.
+- `saved`, then the post's key (3 fields), or, only in a `workit-state 5`
+  file, a comment's key: the post's key, then the author and body of each
+  comment down to it (3 + 2 per level), the same key a comment `vote`
+  record uses.
+- `hidden`, then the post's key (3 fields). Only in a `workit-state 2`
+  file or later.
+- `read`, then the post's key (3 fields). Only in a `workit-state 3` file
+  or later.
 - `poll`, then the post's key (3 fields), then the label of the option you
-  voted for: 5 fields in all. Only in a `workit-state 4` file.
+  voted for: 5 fields in all. Only in a `workit-state 4` or `workit-state 5`
+  file.
 - `vote`, `up` or `down`, then the key of a post (3 fields) or a comment
   (3 + 2 per level).
 
 A post's records come in the order `saved`, `hidden`, `read`, `poll`, then
-its `vote`, followed by its comments' votes. With a hidden post the same file
+its `vote`, followed by its comments' records in pre-order, each comment's
+`saved` before its `vote`. With a hidden post the same file
 reads:
 
 ```
@@ -2175,22 +2457,47 @@ read	Engineering	grumpy_staff_eng	Unpopular opinion: most of our microservices s
 poll	Engineering	grumpy_staff_eng	Unpopular opinion: most of our microservices should be one service	Merge them into one service
 ```
 
+A file from a run that opened the first Home post, saved marco's comment
+and dana's `They are resting now.` (a reply to lin, `n` then `/resting`),
+and changed nothing else, as the real binary wrote it:
+
+```
+workit-state 5
+read	Engineering	dana_k	We deleted 40k lines of dead code and the build got 30% faster
+saved	Engineering	dana_k	We deleted 40k lines of dead code and the build got 30% faster	marco_p	The best code is no code. Congrats team!
+saved	Engineering	dana_k	We deleted 40k lines of dead code and the build got 30% faster	lin_tran	212 diffs?! Who reviewed all of these, and are they okay?	dana_k	They are resting now.
+```
+
+Saved comments follow the rules votes follow: a comment that is `mine`, or
+under one, isn't an item, so it is never written, nor does it count for the
+version; a comment that doesn't own its key (see Shared keys) is skipped;
+and a saved comment on a hidden post is written like any other.
+
 **Versions.** An older build refuses any version line it doesn't know and
 leaves the file alone, but within a version it does accept it skips a
 record kind it doesn't know as malformed, and then drops it on its next save.
 A build from before hiding reads only `workit-state 1`; one from after hiding
 but before reading reads `workit-state 1` and `2`; one from after reading
-but before polls reads `1` to `3`. So that none of them can ever silently
+but before polls reads `1` to `3`; one from after polls but before saved
+comments reads `1` to `4`, and would take a `saved` line with a comment's
+key for a malformed one and drop it on its next save, silently losing your
+saved comments. So that none of them can ever silently
 delete what it doesn't understand, a save writes the oldest version that
 knows every record it writes:
 
-- `workit-state 4` when it writes at least one `poll` record,
+- `workit-state 5` when it writes at least one `saved` record with a
+  comment's key,
+- otherwise `workit-state 4` when it writes at least one `poll` record,
 - otherwise `workit-state 3` when it writes at least one `read` record,
 - otherwise `workit-state 2` when it writes at least one `hidden` record,
 - otherwise `workit-state 1`.
 
 With no poll vote, a save is byte for byte what it was before polls,
-version line included.
+version line included, and with no saved comment, byte for byte what it
+was before saved comments: `workit-state 1` to `4` files load and are
+written back exactly as before. Unsaving the last saved comment (on Saved's
+Comments tab, or in its post) brings the file back to `4`, `3`, `2` or `1`
+on the next save, by the rule above.
 
 An older build then refuses a file with records it would drop, while someone
 who never reads (or hides) a post can still go back to it. Marking every read
@@ -2198,17 +2505,24 @@ post unread brings the file back to `workit-state 2` (with a hidden post
 left) or `workit-state 1` on the next save, as unhiding the last hidden post
 brings a `workit-state 2` file back to `1`. A poll vote can't be undone,
 so a file only leaves `workit-state 4` when its `poll` records stop
-matching (a renamed option, say) and are dropped. All four versions load.
+matching (a renamed option, say) and are dropped. All five versions load.
 They differ only in the kinds they know: `hidden` is known in versions 2
-to 4, `read` in versions 3 and 4, `poll` only in version 4. A `hidden`
+to 5, `read` in versions 3 to 5, `poll` in versions 4 and 5, and `saved`
+with a comment's key only in version 5. A `hidden`
 line in a `workit-state 1` file, a `read` line in a `workit-state 1` or
-`workit-state 2` file, or a `poll` line in a `workit-state 1`, `2` or `3`
-file, is malformed (skipped, counted and reported like any bad line, and
+`workit-state 2` file, a `poll` line in a `workit-state 1`, `2` or `3`
+file, or a comment's `saved` line in a `workit-state 1` to `4` file, is
+malformed (skipped, counted and reported like any bad line, and
 dropped by the next save). A `workit-state 1` or `workit-state 2` file from before reading loads
 exactly as before, and is written back byte for byte when the run reads no
 post and changes nothing. Since opening a post now writes a `read` record,
 the first run that opens one moves the file to `workit-state 3`, and the
 first that votes in a poll to `workit-state 4`.
+
+**Loading a comment's `saved` record** saves the comment its key names
+(the first owner of the key, at its current path); a key naming nothing is
+dropped without counting as malformed, as for any record. A repeated one
+saves it again, so it stays saved.
 
 **Loading a `poll` record** sets your choice in that post's poll and adds
 1 to the option with that label, open or closed: the vote was cast while
@@ -2261,14 +2575,15 @@ each writes what it saw, and the last one to quit wins.
 - A malformed line (a bad escape, an unknown record kind or value, the wrong
   number of fields, invalid UTF-8, a `hidden` record in a `workit-state 1`
   file, a `read` record in a `workit-state 1` or `2` file, a `poll` record
-  in a `workit-state 1`, `2` or `3` file) is skipped and the rest still
+  in a `workit-state 1`, `2` or `3` file, a `saved` record with a comment's
+  key in a `workit-state 1` to `4` file) is skipped and the rest still
   loads. Blank lines are ignored. A record
   repeated in the file sets the same state again, so a vote isn't toggled off.
   The next save drops the bad lines.
 - A file whose first line isn't exactly `workit-state 1`, `workit-state 2`,
-  `workit-state 3` or `workit-state 4` (empty, garbage, binary, a future
-  `workit-state 5`) loads nothing and is never overwritten. The message
-  names all four.
+  `workit-state 3`, `workit-state 4` or `workit-state 5` (empty, garbage,
+  binary, a future `workit-state 6`) loads nothing and is never
+  overwritten. The message names all five.
 - A read error other than a missing file (permissions, not a regular file,
   over 1 MiB) loads nothing, and that run doesn't save, so a file it couldn't
   read is never replaced.
@@ -2290,7 +2605,10 @@ workit/
                 capture (also turned off on panic), event loop (no redraw for
                 ignored mouse events), loading the state file before the first
                 frame and saving it after the restore, messages on stderr
-    app.rs      state, feeds, sorts, voting, saving, hiding, read posts,
+    app.rs      state, feeds, sorts, voting, saving (posts and comments),
+                Saved's tabs (the Comments tab's kept list, its keys and
+                clicks, opening a comment and finding it again on the way
+                back), hiding, read posts,
                 joining, the Card/Compact toggle, the Create a post form
                 (opening, typing, the group, posting and landing on it),
                 profiles (their lists, karma, keys, going back, following
@@ -2304,18 +2622,21 @@ workit/
                 polls (the digits, the option click, `is:poll`), key handling (the help's keys
                 included), mouse handling (hit-testing the click regions). No
                 rendering
-    data.rs     seed groups, posts, comments and the three polls; `Post::yours`,
+    data.rs     seed groups, posts, comments (with their `saved` flag) and the
+                three polls; `Post::yours`,
                 `Comment::yours`, `Comment::editable`, `Poll` (`total`,
                 `votable`, `percent`), `YOU`, and the 500-, 300- and 2000-char
                 limits
     state.rs    the state file: content keys (never for your posts or
-                comments), format
-                and its four versions, loading, atomic saving, path selection
+                comments), format (comment `saved` records included)
+                and its five versions, loading, atomic saving, path selection
     ui.rs       all rendering (cards and compact rows, read titles muted, the
                 view switch, the sidebar's Create Post button, the Create a
                 post form, the profile screen and its About box, the
                 composer (answering or editing), the `edited` marker,
-                `[deleted]` stubs, the `Edit`/`Delete` labels, the delete
+                `[deleted]` stubs, the `Edit`/`Delete` labels, the comment
+                `☆ Save` label, Saved's two-row tab box and Comments tab
+                (its entries and empty message), the delete
                 prompt, the find bar and its highlights, the poll block and
                 a card's poll row,
                 the help overlay and its table, the footer's hint sets),
@@ -2325,9 +2646,9 @@ workit/
 
 ## Testing
 
-352 unit tests, run with `cargo test`:
+388 unit tests, run with `cargo test`:
 
-- **`app.rs`** (155), on small custom data sets and the seed:
+- **`app.rs`** (173), on small custom data sets and the seed:
   - Home hides unjoined groups, and Popular hides low scores.
   - The exact order for each sort.
   - Feed cycling wraps in both directions, with Saved and then Hidden between
@@ -2376,8 +2697,9 @@ workit/
     collapsed and expanded; comment vote toggling and flipping without
     touching the post or the order; comment votes kept across reopening
     while focus and collapse reset; `Esc` unfocusing before leaving, and `q`
-    and `Backspace` leaving while focused; `s` and `c` acting on the post
-    while focused, and `Enter` with no focus doing nothing; `n` and `p`
+    and `Backspace` leaving while focused; `s` saving the focused comment
+    (not the post) and `c` acting on the post while focused, and `Enter`
+    with no focus doing nothing; `n` and `p`
     doing nothing in the feed and being typed in search mode.
   - Mouse events before the first frame doing nothing, toast included, and
     stale regions (a card past the end of `view`, a comment hidden under a
@@ -2478,8 +2800,9 @@ workit/
       at both ends with the `Match k of N` toast and a reveal, the next key
       clearing the toast; collapsing the focused match and `n`/`p` expanding
       it again; `n`/`p` from a comment that isn't a match; one match
-      staying put; votes, `s`, `c`, scrolling, the help, `Enter` and the
-      composer working as usual and the find staying; `/` reopening with the
+      staying put; votes, `s` (saving the focused match, not the post),
+      `c`, scrolling, the help, `Enter` and the composer working as usual
+      and the find staying; `/` reopening with the
       same text, moving nothing, typing from there, and Esc dropping the
       find; `Esc` clearing it, then unfocusing, then going back.
     - A matching reply to the first match renumbering the later ones (`2/4`,
@@ -2641,8 +2964,9 @@ workit/
       after which the comment keys do nothing).
     - A stub refusing `a`, `z`, `r`, `e`, `D` and `u` with `This comment
       was deleted` (the posts, mode and profile unchanged), focused by
-      `n`/`p`, collapsed by `Enter` and by clicks on its header, and `s`
-      still saving the post.
+      `n`/`p`, collapsed by `Enter` and by clicks on its header, `s` doing
+      nothing on it (no toast, nothing saved), and `m` still acting on the
+      post.
     - From a post view, `u` and `Enter` on a comment opening the same post
       from f's profile and from u/you's, and a delete there: going back,
       the profile on the same entry (or the one after the removed one),
@@ -2691,7 +3015,63 @@ workit/
       `is:poll sydney` ANDed; no highlight on the value.
     - Poll labels matching no free-text search, and the find in comments
       finding none.
-- **`ui.rs`** (150), rendering into a `TestBackend`:
+  - Saved comments, on three posts (one hidden) whose comments tie in age
+    across posts and depths:
+    - `s` with a focus saving and unsaving the comment with its toasts and
+      not the post, and without one the post, neither touching the other.
+    - `SaveComment` targets focusing the comment (no reveal) and toggling
+      it; one under a collapsed comment, one in the feed, one in a profile
+      and one on a stub doing nothing.
+    - Deleting a saved comment of yours: a leaf leaving the list, a comment
+      with a reply becoming a stub with `saved` cleared, its saved reply
+      still listed.
+    - The Comments tab's order: newest first, ties by post then pre-order,
+      the hidden post's comments and a comment under a collapsed one
+      included; the Posts tab still the feed.
+    - `t` and `Tab` targets switching tabs on Saved only (nothing on Home);
+      the list built on going to Saved; card, arrow, Save and author
+      targets on the Comments tab, an entry past the end and an entry on
+      the Posts tab doing nothing.
+    - The kept list: `s` unsaving in place with its toast, the entry and
+      count staying, `s` saving it back, the Posts tab not rebuilding it,
+      switching back rebuilding it with the selection kept as an index, a
+      save elsewhere showing only then.
+    - `a`/`z` on an entry (up, clear, down, flip), the post and the order
+      unchanged, and `c` toasting.
+    - `/` going to the Posts tab and search mode, a kept search filtering
+      Posts only and `Esc` clearing it from the Comments tab; `1`-`3`,
+      `Tab`, a sort target and the search box target going to Posts first.
+    - `h`, `m`, `J`, `u`, digits, `n`, `p`, `r`, `e`, `D`, `y`, Space,
+      Backspace and `Esc` (no kept search) doing nothing there; `v`, `?`,
+      `C` (and Esc back to the same tab and selection) and `q` as in the
+      feed.
+    - An empty tab ignoring `Enter`, `a`, `z`, `s`, `c`, the movement keys
+      and an entry click.
+    - `]`, `[` and nav clicks leaving Saved forgetting the tab and coming
+      back on Posts at the top; a click on Saved's own nav entry changing
+      nothing; posting from the tab leaving Saved.
+    - The wheel moving and clamping the entry selection, not the feed's,
+      and an entry click opening it.
+    - `Enter` on bob, under a collapsed ann: the post opened read, bob
+      focused and revealed, nothing collapsed, no find, scroll 0, while the
+      feed selects another post; `a`, `n`, the find, `s` (the post, once
+      unfocused) and a reply acting on that post; back on the Comments tab
+      on bob at his shifted path; the feed's `view`, `selected` and
+      `offset` the same throughout.
+    - Back after a saved reply posted above the opened comment (selected at
+      its new index and path), after deleting a saved comment of yours
+      before it (its path moved back up, its index one less), and after
+      unsaving it (the same index, clamped at the end).
+    - `u` from the opened post and back, twice, the second time replying in
+      the same post opened from the profile: the kept post view's focus and
+      the opened comment's path both shifted, and back on the Comments tab
+      on it, the feed untouched.
+    - With an open poll on both the feed's selected post and the saved
+      comment's post: a digit, `m` and (unfocused) `a` in the post opened
+      from the Comments tab all landing on that post, the feed's selected
+      post (poll included) and `view`, `selected` and `offset` untouched,
+      before and after going back.
+- **`ui.rs`** (160), rendering into a `TestBackend`:
   - The helpers `compact`, `age`, `wrap` and `truncate`.
   - The frontpage contents.
   - Sidebars hidden at narrow widths.
@@ -2720,8 +3100,9 @@ workit/
     focused, the composer for a comment and for the post, the find bar, an
     active find, help) fitting in 80 columns on every feed, Hidden
     included, in both the Card and Compact views, with the exact plain and
-    group feed sets, `h hide` and `? help` in both, `J join` only in the
-    feed set on group feeds, the exact search-mode, post-view (`/ find` in
+    group feed sets (and on Saved its Posts tab's set, with `t comments`
+    for `h hide`), `h hide` everywhere but Saved and `? help` in all,
+    `J join` only in the feed set on group feeds, the exact search-mode, post-view (`/ find` in
     both, `r reply` only unfocused), composer, find bar, active find and
     help sets, the toggle's toast, a toast replacing the focused set,
     typing (`?` included) keeping the composer's and the find bar's set,
@@ -2898,14 +3279,15 @@ workit/
       wraps. The feed's section first and `1-18 of N` on the bottom border.
     - The current mode's section first: Feed (with a kept search too), or
       Post view then Feed, the rest in table order (Search mode, Composer,
-      Find in comments, Create a post, Mouse, This help, Anywhere).
+      Find in comments, Create a post, Mouse, This help, Anywhere, with
+      Profile and Saved comments before them).
     - At 80×24, 100×30, 110×24 and 200×80, from the feed and the post view,
       scrolling through all of it: every line, and every description whole,
       on screen. Tall enough (200×96), no scrolling and no position shown.
     - Each scrolling key, clamped at both ends; `G` storing `u16::MAX` and
       the renderer clamping it so the last row (`Ctrl-C`) is the box's last;
       `G` then `k` moving at once; the feed never moving. (The help is now
-      114 lines, so the whole-help checks use 200×120 and 80×120, where it
+      134 lines, so the whole-help checks use 200×140 and 80×140, where it
       just fits.)
     - The wheel scrolling 3 lines from inside the box and from anywhere
       else, clamped at both ends, in the feed and the post view, the post's
@@ -3111,7 +3493,7 @@ workit/
   - Editing and deleting your comments:
     - At 80×40 and 110×40: an edited comment's `u/you · just now · edited`
       header (still focused), its new body and its `▲ 1 ▼   Reply   Share
-      Edit   Delete` row, unedited comments with no marker; the
+      ☆ Save   Edit   Delete` row, unedited comments with no marker; the
       `Delete this comment? (y/n)` footer (white, then orange `(y/n)`);
       after `y`, the focused `[deleted] · just now` stub, its dim
       `[deleted]` row, no arrows, score, `Reply`, `Share`, `Edit` or
@@ -3128,7 +3510,7 @@ workit/
       `[+] [deleted] · just now (1 reply)`, focused, its reply hidden.
     - At 110×40, `Edit` and `Delete` regions exactly on the drawn labels (4
       and 6 cells) of your three comments and of no one else's (ann's row
-      ends at `Share`); the blanks around them doing nothing; `Edit`'s last
+      ends at `☆ Save`); the blanks around them doing nothing; `Edit`'s last
       cell opening the edit composer and `Delete`'s first cell on another
       comment focusing it and asking, nothing scrolled; after `y` the stub
       without labels, the regions dropped until the next frame, and none
@@ -3136,7 +3518,8 @@ workit/
     - At every width from 8 to 70, scrolling through a thread of yours,
       every `Edit` and `Delete` region inside the viewport and the text
       area, its cells spelling the visible part of its label, and every
-      whole label drawn having a region.
+      whole label drawn having a region. (`Edit` now needs 34 columns of
+      text, after `☆ Save`.)
   - Polls, on the seed:
     - `1 vote`, `N votes` and `1.8k votes`; percentages rounding half up
       (412 of 732 is 56, 1 of 3 is 33, 2 of 3 is 67, 1 of 8 is 13), 0 with
@@ -3184,6 +3567,53 @@ workit/
     - Every size from 1×1 to 40×12, plus 80×5, 200×4, 30×24, 80×24 and
       110×24, on a votable, a closed and a voted poll, the feed with a poll
       card and a profile: no panic, every region inside the buffer.
+  - Saved comments, on the seed with the first Home post and two of its
+    comments saved:
+    - At 110×40 and 80×24, Saved's box: ` Saved ` on top, ` Posts 1
+      Comments 2` on its first row with Posts orange, bold and underlined
+      and Comments dim, the sort tabs and `▦ Card` on its second row, ` 1
+      posts ` on the bottom edge and the card right below; exactly the two
+      drawn labels as `Tab` regions, every sort and switch region on the
+      second row, the Posts set in the footer. On Comments the other tab
+      active, ` 2 comments ` on the bottom edge, the Comments set; clicks on
+      a label switching and on the gap doing nothing.
+    - Every other feed, at 110 and 80 columns, with its sort tabs on the
+      box's only row, ` N posts ` right below, and no `Tab` region.
+    - At both sizes, an entry's `▲ 98 ▼ · u/dana_k · 2h ago   ★ Saved`
+      (dim arrows and author, an orange bold `★`), its post row and body,
+      the selected entry's orange border; after `s` the toast and a dim
+      bold `☆ Save` with the counts unchanged, then after `t` twice
+      `Comments 1` and ` 1 comments `.
+    - The empty tab's centered `No saved comments yet` / `Press s on a
+      focused comment to save it`, ` 0 comments `, no entry region, and
+      the Posts tab's own message.
+    - Rendered clicks: an entry's border opening its comment, focused on
+      screen; back on the tab on it; the wheel moving and clamping; a sort
+      tab going to Posts and sorting.
+    - Both tabs after `G` at every size from 1×1 to 40×12, plus 30×8,
+      80×5, 200×4, 80×24 and 110×24: no panic, every region inside the
+      buffer, the offset within the selection.
+    - At 110×40, the comment action rows `▲ 5 ▼   Reply   Share   ☆ Save`
+      and, on yours, `☆ Save` before `Edit   Delete`; a `SaveComment`
+      region on exactly each drawn `☆ Save` (6 cells, dim) and not on the
+      post's own; its last cell saving and focusing, the blank after it
+      doing nothing, `★ Saved` (orange, 7 cells) after; none on a stub, a
+      collapsed comment or in the feed.
+    - At every width from 8 to 70, scrolling through a deep thread with
+      some comments saved, every `SaveComment` region inside the viewport
+      and the text area, its cells spelling the visible part of its label,
+      and every whole label drawn having a region.
+    - Saved's two footer sets: 76 and 75 columns, `t comments`, `t posts`
+      and `s save`, every key under Feed or Saved comments in the help (and
+      what the Comments set leaves out), one cell per char, on screen under
+      80 columns in both views; the kept-search set on Posts with a search
+      kept, the Comments set on Comments, and the post view's set in a post
+      opened from it.
+    - The help's new rows (Post view's `s`, Feed's `t`, `click ☆ Save`,
+      `click tab` and `click entry` naming Saved, the Saved comments
+      section once), the box still 67 columns, and that section first when
+      opened from the Comments tab (the Feed's from Posts), on screen at
+      80×24.
     - The help listing `1-9` under Post view and `click option` under
       Mouse, on screen at 80×24, the box still 67 columns; the post view's
       sets the same with a votable poll and after a vote (79 columns,
@@ -3194,7 +3624,7 @@ workit/
       set still 77, the new texts one cell per char; the edit set and the
       prompt in the footer at 80 columns, and `n` cancelling back to the
       focused set.
-- **`state.rs`** (47), on in-memory strings and on files in a directory
+- **`state.rs`** (55), on in-memory strings and on files in a directory
   under the system temp dir that each test creates and removes itself. No
   test reads or writes a real state file or reads `HOME`, `XDG_STATE_HOME`
   or `WORKIT_STATE`:
@@ -3222,13 +3652,14 @@ workit/
     vote value, missing or extra fields, invalid UTF-8) skipped and counted
     while valid lines load, a repeated vote not toggling, and a last line
     with no newline.
-  - An empty, blank, garbage, binary, `workit-state 5`, `workit-state 4 `,
-    `workit-state 3 `, `workit-state 2 ` or `workit-state 1 ` (trailing
-    space) first line loading nothing and the file left byte for byte as it
-    was after a save, and a `workit-state 5` file with `hidden` and `read`
-    records left alone too, after a run that opened and hid a post, its
-    message naming all four versions. (Both used `workit-state 4` as the
-    unknown version before polls made it a real one.)
+  - An empty, blank, garbage, binary, `workit-state 6`, `workit-state 5 `,
+    `workit-state 4 `, `workit-state 3 `, `workit-state 2 ` or
+    `workit-state 1 ` (trailing space) first line loading nothing and the
+    file left byte for byte as it was after a save, and a `workit-state 6`
+    file with `hidden` and `read` records left alone too, after a run that
+    opened and hid a post, its message naming all five versions. (Both used
+    `workit-state 4` as the unknown version before polls made it a real
+    one, and `workit-state 5` before saved comments did.)
   - A round trip, by key presses, of a hidden post that is also saved and
     upvoted, next to a downvote: the exact file with `workit-state 2` and the
     records in seed order, the post restored hidden (missing from Home and
@@ -3351,8 +3782,35 @@ workit/
       counted and reported while the rest loads, and dropped by the next
       save; in version 4, `poll` records with the wrong number of fields or
       a bad escape malformed.
-    - A `workit-state 5` file with a `poll` record left alone after a run
-      that votes, the message naming all four versions.
+    - A `workit-state 6` file with a `poll` record left alone after a run
+      that votes, the message naming all five versions (it was
+      `workit-state 5` before saved comments).
+  - Saved comments, on `seed` (and `poll_seed`):
+    - Two comments saved by key presses (one also downvoted) round-tripping
+      with exactly `workit-state 5`, each comment's `saved` before its
+      `vote` after the post's `read`; restored saved (the others and the
+      post not), on Saved's Comments tab, and written back the same.
+    - Your comment and your reply to it, saved, writing only the read post
+      (`workit-state 3`); next to a saved seeded comment pushed down by
+      yours, only that one written.
+    - Of two siblings with the same key, the second's save never written
+      (`workit-state 1`), the first's written and loading onto the first
+      only.
+    - A saved comment on a hidden post written after its `hidden` record,
+      and restored.
+    - With nothing else, a hidden, a read or a poll vote stored, or a saved
+      post: saving a comment moving the file to `workit-state 5` with one
+      more line, and unsaving it bringing back `1`, `2`, `3`, `4` and `1`
+      byte for byte; a comment saved and unsaved before
+      `change_everything` leaving `CHANGED_READ`.
+    - Unsaving both comments on the Comments tab of a `workit-state 5` run
+      (the entries kept) writing `workit-state 3`.
+    - A comment's `saved` line in a `workit-state 1`, `2`, `3` and `4` file
+      skipped and counted while the rest loads, reported, and dropped by the
+      next save; in version 5 loading, with an odd-length key malformed and
+      a key naming nothing dropped.
+    - A `workit-state 6` file with a comment's `saved` record left alone
+      after a run that saves a comment, the message naming all five.
 
 Lint with `arc f`, `arc lint` and `arc rust-clippy`. The `arc lint -e extra`
 engine isn't configured for `users/`.

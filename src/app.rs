@@ -132,11 +132,40 @@ pub(crate) struct PostForm {
     pub field: Field,
 }
 
-/// A profile's two lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A profile's two lists, and the Saved feed's two tabs, which are drawn
+/// and clicked the same way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ProfileTab {
+    #[default]
     Posts,
     Comments,
+}
+
+/// The Saved feed's tabs: Posts (the feed itself) and Comments (the saved
+/// comments). Session state only: going to Saved starts on Posts with the
+/// Comments selection at the top, and leaving it forgets all of this, except
+/// for a trip into a post opened from the Comments tab (and a profile opened
+/// from that post), which comes back to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Saved {
+    pub tab: ProfileTab,
+    /// The Comments tab's list: every saved comment, by post and path,
+    /// newest first (see `App::saved_comments`). Kept, not live: rebuilt
+    /// only when you go to Saved, switch to the Comments tab, or come back
+    /// to it from a post opened from it, so an unsave leaves its entry in
+    /// place (showing `☆ Save`) until then, as an unsaved card stays in the
+    /// Posts tab until the next rebuild.
+    pub list: Vec<(usize, CommentPath)>,
+    /// The Comments tab's selection and scroll, indices into `list`. The
+    /// renderer maintains `offset`.
+    pub spot: Spot,
+    /// The post opened from the Comments tab (an index into `App.posts`),
+    /// while the post view (or a profile opened from it) shows it.
+    pub open: Option<usize>,
+    /// The comment opened, at its current path in `open`'s tree: a submit
+    /// or a delete there shifts it like `Thread.focus`, so going back can
+    /// select it again. `None` once it was removed.
+    pub comment: Option<CommentPath>,
 }
 
 /// Where a profile's list is: the selected entry and the first one drawn,
@@ -509,6 +538,9 @@ pub(crate) enum Target {
     /// index into `posts`, and the option, by index into its options. Only
     /// recorded while the poll takes your vote.
     PollOption(usize, usize),
+    /// The `☆ Save` / `★ Saved` label on a comment's action row in the post
+    /// view.
+    SaveComment(CommentPath),
 }
 
 /// What the most recent frame drew where, written by the renderer on every
@@ -618,6 +650,9 @@ pub(crate) struct App {
     /// The open profile, also while a post opened from it is shown. `None`
     /// otherwise. Session state only.
     pub profile: Option<Profile>,
+    /// The Saved feed's tabs: which one is shown, the Comments tab's kept
+    /// list and selection, and the post opened from it. Session state only.
+    pub saved: Saved,
     pub karma: u32,
     pub should_quit: bool,
 }
@@ -847,6 +882,7 @@ impl App {
             status: None,
             match_toast: None,
             profile: None,
+            saved: Saved::default(),
             karma: 1_337,
             should_quit: false,
         };
@@ -859,14 +895,55 @@ impl App {
     }
 
     /// The post the post view shows (the composer and the find bar
-    /// included): the one opened from a profile, or else the feed's
-    /// selected post. A post opened from a profile needn't be in the feed,
-    /// and opening it leaves `view`, `selected` and `offset` alone.
+    /// included): the one opened from a profile, or else `base_post`. A post
+    /// opened from a profile, or from Saved's Comments tab, needn't be in
+    /// the feed, and opening it leaves `view`, `selected` and `offset` alone.
     pub(crate) fn shown_index(&self) -> Option<usize> {
         match self.profile.as_ref().and_then(|profile| profile.open) {
             Some(i) => Some(i),
-            None => self.view.get(self.selected).copied(),
+            None => self.base_post(),
         }
+    }
+
+    /// The post the post view shows when no profile is involved: the one
+    /// opened from Saved's Comments tab, or else the feed's selected post.
+    /// It is also the post of a post view kept in `Origin::Post`, since `u`
+    /// only keeps one when no profile is open.
+    fn base_post(&self) -> Option<usize> {
+        self.saved
+            .open
+            .or_else(|| self.view.get(self.selected).copied())
+    }
+
+    /// Whether the Saved feed's Comments tab is the one shown (or the one
+    /// to go back to from a post opened from it).
+    pub(crate) fn on_saved_comments(&self) -> bool {
+        self.feed == Feed::Saved && self.saved.tab == ProfileTab::Comments
+    }
+
+    /// Every saved comment, on every post (hidden ones and under a
+    /// collapsed comment included; a `[deleted]` stub is never saved),
+    /// newest first, ties in seed order: by post, then in pre-order within
+    /// the post, as on a profile's Comments tab. What Saved's Comments tab
+    /// lists when it is rebuilt.
+    pub(crate) fn saved_comments(&self) -> Vec<(usize, CommentPath)> {
+        fn walk(comments: &[Comment], parent: &[usize], out: &mut Vec<(CommentPath, u32)>) {
+            for (i, comment) in comments.iter().enumerate() {
+                let path = [parent, &[i]].concat();
+                if comment.saved && !comment.deleted {
+                    out.push((path.clone(), comment.hours_ago));
+                }
+                walk(&comment.replies, &path, out);
+            }
+        }
+        let mut found: Vec<(usize, CommentPath, u32)> = Vec::new();
+        for (i, post) in self.posts.iter().enumerate() {
+            let mut out = Vec::new();
+            walk(&post.comments, &[], &mut out);
+            found.extend(out.into_iter().map(|(path, hours)| (i, path, hours)));
+        }
+        found.sort_by_key(|(_, _, hours)| *hours);
+        found.into_iter().map(|(i, path, _)| (i, path)).collect()
     }
 
     pub(crate) fn shown_post(&self) -> Option<&Post> {
@@ -875,7 +952,8 @@ impl App {
 
     /// The post that `a`/`z`, `s` and `m` act on: the selected card in the
     /// feed, the shown post in the post view, and the selected post on a
-    /// profile's Posts tab (none on its Comments tab).
+    /// profile's Posts tab (none on its Comments tab). Saved's Comments tab
+    /// has keys of its own (`on_saved_key`) and never asks.
     fn current_post(&self) -> Option<usize> {
         match self.mode {
             Mode::Feed | Mode::Search => self.view.get(self.selected).copied(),
@@ -1062,12 +1140,177 @@ impl App {
             .iter()
             .position(|&f| f == self.feed)
             .expect("should always be on one of the listed feeds");
-        self.feed = feeds[if forward {
-            (cur + 1) % n
-        } else {
-            (cur + n - 1) % n
-        }];
+        self.set_feed(
+            feeds[if forward {
+                (cur + 1) % n
+            } else {
+                (cur + n - 1) % n
+            }],
+        );
         self.refresh();
+    }
+
+    /// Switches to `feed`, without rebuilding `view` (the caller does).
+    /// Saved's tabs are forgotten: going to Saved always starts on its Posts
+    /// tab with the Comments selection at the top, and builds the Comments
+    /// list afresh (so its count shows on the Posts tab too).
+    fn set_feed(&mut self, feed: Feed) {
+        self.feed = feed;
+        self.saved = Saved::default();
+        if feed == Feed::Saved {
+            self.saved.list = self.saved_comments();
+        }
+    }
+
+    /// Rebuilds Saved's Comments list, the selection and scroll kept as
+    /// indices and clamped to it.
+    fn rebuild_saved(&mut self) {
+        self.saved.list = self.saved_comments();
+        let spot = &mut self.saved.spot;
+        spot.selected = spot.selected.min(self.saved.list.len().saturating_sub(1));
+        spot.offset = spot.offset.min(spot.selected);
+    }
+
+    /// Shows Saved's `tab`. Switching to Comments rebuilds its list. The
+    /// Posts tab is the feed itself, which isn't rebuilt. Both tabs record
+    /// different targets in the same place, so the last frame's regions go.
+    fn switch_saved_tab(&mut self, tab: ProfileTab) {
+        if self.feed != Feed::Saved || self.saved.tab == tab {
+            return;
+        }
+        self.saved.tab = tab;
+        if tab == ProfileTab::Comments {
+            self.rebuild_saved();
+        }
+        self.drop_regions();
+    }
+
+    fn move_saved(&mut self, delta: isize) {
+        let last = self.saved.list.len().saturating_sub(1);
+        let spot = &mut self.saved.spot;
+        spot.selected = spot.selected.saturating_add_signed(delta).min(last);
+    }
+
+    /// Saves or unsaves the comment at `path` on post `post`, with the toast
+    /// `Comment saved` / `Comment unsaved`. A `[deleted]` stub is never
+    /// saved: nothing happens, no toast. The post's own `saved` stays.
+    fn toggle_comment_save(&mut self, post: usize, path: &[usize]) {
+        let Some(comment) = comment_mut(&mut self.posts[post].comments, path) else {
+            return;
+        };
+        if comment.deleted {
+            return;
+        }
+        comment.saved = !comment.saved;
+        self.status = Some(if comment.saved {
+            "Comment saved"
+        } else {
+            "Comment unsaved"
+        });
+    }
+
+    /// Opens the selected entry of Saved's Comments tab in the post view,
+    /// as a profile's comment entry opens: its post marked read, the comment
+    /// focused and revealed, nothing collapsed, no find, at the top. The
+    /// feed's `view`, `selected` and `offset` stay; going back lands on the
+    /// Comments tab (see `close_saved_post`).
+    fn open_saved_entry(&mut self) {
+        let Some((i, path)) = self.saved.list.get(self.saved.spot.selected).cloned() else {
+            return;
+        };
+        if comment(&self.posts[i].comments, &path).is_none() {
+            return;
+        }
+        self.posts[i].read = true;
+        self.thread = Thread {
+            focus: Some(path.clone()),
+            collapsed: HashSet::new(),
+            reveal: true,
+        };
+        self.find = None;
+        self.saved.open = Some(i);
+        self.saved.comment = Some(path);
+        self.mode = Mode::Post { scroll: 0 };
+        self.drop_regions();
+    }
+
+    /// Goes back from a post opened from Saved's Comments tab: the list is
+    /// rebuilt and the selection put on the comment that was opened, wherever
+    /// its path moved, if it is still saved; otherwise it keeps its index,
+    /// clamped to the list.
+    fn close_saved_post(&mut self) {
+        let opened = self.saved.open.take().zip(self.saved.comment.take());
+        self.saved.list = self.saved_comments();
+        let found = opened.and_then(|(i, path)| {
+            self.saved
+                .list
+                .iter()
+                .position(|(j, p)| *j == i && *p == path)
+        });
+        let last = self.saved.list.len().saturating_sub(1);
+        let spot = &mut self.saved.spot;
+        spot.selected = found.unwrap_or(spot.selected).min(last);
+        spot.offset = spot.offset.min(spot.selected);
+        self.mode = Mode::Feed;
+        self.drop_regions();
+    }
+
+    /// The keys of Saved's Comments tab. Movement, `Enter`, `a`/`z`, `s`
+    /// and `c` act on its list; `t` goes to the Posts tab; `/`, `1`-`4` and
+    /// `Tab` go there first and then search or sort it; `v`, `?`, `C`, `q`,
+    /// `[`/`]` and `Esc` (clearing a kept search, which only filters the
+    /// Posts tab) work as in the feed; `h`, `m`, `J` and `u` do nothing.
+    fn on_saved_key(&mut self, code: KeyCode) {
+        let entry = self.saved.list.get(self.saved.spot.selected).cloned();
+        match code {
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Esc if !self.query.is_empty() => {
+                self.query.clear();
+                self.refresh();
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.move_saved(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_saved(-1),
+            KeyCode::PageDown => self.move_saved(5),
+            KeyCode::PageUp => self.move_saved(-5),
+            KeyCode::Char('g') | KeyCode::Home => self.move_saved(isize::MIN),
+            KeyCode::Char('G') | KeyCode::End => self.move_saved(isize::MAX),
+            KeyCode::Char('t') => self.switch_saved_tab(ProfileTab::Posts),
+            KeyCode::Enter => self.open_saved_entry(),
+            KeyCode::Char(key @ ('a' | 'z')) => {
+                if let Some((i, path)) = entry
+                    && let Some(comment) = comment_mut(&mut self.posts[i].comments, &path)
+                {
+                    let vote = if key == 'a' { Vote::Up } else { Vote::Down };
+                    cast(&mut comment.vote, &mut comment.score, vote);
+                }
+            }
+            KeyCode::Char('s') => {
+                if let Some((i, path)) = entry {
+                    self.toggle_comment_save(i, &path);
+                }
+            }
+            KeyCode::Char('c') if entry.is_some() => {
+                self.status = Some("Link copied to clipboard!");
+            }
+            KeyCode::Char('v') => self.toggle_density(),
+            KeyCode::Char('?') => self.help = Some(Help::default()),
+            KeyCode::Char('C') => self.open_form(),
+            KeyCode::Char(']') => self.cycle_feed(true),
+            KeyCode::Char('[') => self.cycle_feed(false),
+            KeyCode::Char('/') => {
+                self.switch_saved_tab(ProfileTab::Posts);
+                self.mode = Mode::Search;
+            }
+            KeyCode::Char(ch @ '1'..='4') => {
+                self.switch_saved_tab(ProfileTab::Posts);
+                self.set_sort(Sort::ALL[usize::from(ch as u8 - b'1')]);
+            }
+            KeyCode::Tab => {
+                self.switch_saved_tab(ProfileTab::Posts);
+                self.set_sort(self.sort.next());
+            }
+            _ => {}
+        }
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -1407,6 +1650,7 @@ impl App {
             return;
         }
         match (self.mode, wheel) {
+            (Mode::Feed, Some(delta)) if self.on_saved_comments() => self.move_saved(delta),
             (Mode::Feed, Some(delta)) => self.move_selection(delta),
             (Mode::Feed, None) => {
                 if let Some(target) = target {
@@ -1424,6 +1668,7 @@ impl App {
                 Some(Target::Edit(path)) => self.click_edit(path, scroll),
                 Some(Target::Delete(path)) => self.click_delete(path),
                 Some(Target::PollOption(post, option)) => self.click_poll(post, option),
+                Some(Target::SaveComment(path)) => self.click_save_comment(path),
                 _ => {}
             },
             (Mode::Profile, Some(delta)) => self.move_profile(delta),
@@ -1437,7 +1682,18 @@ impl App {
     }
 
     fn on_feed_click(&mut self, target: Target) {
+        // Saved's Comments tab draws entries, not cards: a card target there
+        // is from a frame before a tab switch, and an entry target is only
+        // ever on that tab.
+        let comments = self.on_saved_comments();
         match target {
+            Target::Card(_) | Target::Vote(..) | Target::Save(_) | Target::Author(_)
+                if comments => {}
+            Target::Entry(i) if comments && i < self.saved.list.len() => {
+                self.saved.spot.selected = i;
+                self.open_saved_entry();
+            }
+            Target::Tab(tab) => self.switch_saved_tab(tab),
             Target::Card(i) if i < self.view.len() => {
                 self.selected = i;
                 self.open_post();
@@ -1456,13 +1712,21 @@ impl App {
                 let author = self.posts[self.view[i]].author;
                 self.open_profile(author);
             }
-            Target::Sort(sort) => self.set_sort(sort),
+            // On Saved's Comments tab, a sort tab and the search box go to
+            // the Posts tab first, as `1`-`4` and `/` do.
+            Target::Sort(sort) => {
+                self.switch_saved_tab(ProfileTab::Posts);
+                self.set_sort(sort);
+            }
             Target::Density => self.toggle_density(),
             Target::Feed(feed) if feed != self.feed => {
-                self.feed = feed;
+                self.set_feed(feed);
                 self.refresh();
             }
-            Target::Search => self.mode = Mode::Search,
+            Target::Search => {
+                self.switch_saved_tab(ProfileTab::Posts);
+                self.mode = Mode::Search;
+            }
             // Only drawn outside the group feeds, whose About box has the
             // Join button there instead: a region left from a frame before a
             // feed change does nothing.
@@ -1526,6 +1790,19 @@ impl App {
             && self.posts[post].poll.as_ref().is_some_and(|p| p.votable());
         if votable {
             self.vote_poll(option);
+        }
+    }
+
+    /// Focuses the comment whose `☆ Save` label was clicked and saves or
+    /// unsaves it, like `s` on it. A stale region (a comment no longer
+    /// visible, or now a stub) does nothing.
+    fn click_save_comment(&mut self, path: CommentPath) {
+        let Some(i) = self.shown_index() else {
+            return;
+        };
+        let stub = comment(&self.posts[i].comments, &path).is_none_or(|c| c.deleted);
+        if !stub && self.click_focus(path.clone(), false) {
+            self.toggle_comment_save(i, &path);
         }
     }
 
@@ -1707,8 +1984,9 @@ impl App {
             });
         }
         // A post view kept to go back to, on this same post (the feed's
-        // selected one), follows the insert like the open thread does.
-        let origin_post = self.view.get(self.selected).copied();
+        // selected one, or the one opened from Saved), follows the insert
+        // like the open thread does.
+        let origin_post = self.base_post();
         if let Some(Profile {
             origin: Origin::Post { thread, .. },
             ..
@@ -1716,6 +1994,12 @@ impl App {
             && origin_post == Some(i)
         {
             thread.make_room(&at);
+        }
+        // So does the comment opened from Saved's Comments tab.
+        if self.saved.open == Some(i)
+            && let Some(path) = &mut self.saved.comment
+        {
+            shift(path, &at);
         }
         if let Some(path) = &parent {
             self.thread.collapsed.remove(path);
@@ -1805,8 +2089,10 @@ impl App {
             post.comment_count = post.comment_count.saturating_sub(count);
             Some(top)
         } else {
+            // A stub is no one's, and never saved.
             target.deleted = true;
             target.edited = false;
+            target.saved = false;
             target.body = Cow::Borrowed("");
             None
         };
@@ -1814,8 +2100,9 @@ impl App {
             let next = successor(&self.posts[i].comments, top);
             self.thread.close_gap(top, next.clone());
             // A post view kept to go back to, on this same post (the feed's
-            // selected one), closes the gap like the open thread does.
-            let origin_post = self.view.get(self.selected).copied();
+            // selected one, or the one opened from Saved), closes the gap
+            // like the open thread does.
+            let origin_post = self.base_post();
             if let Some(Profile {
                 origin: Origin::Post { thread, .. },
                 ..
@@ -1823,6 +2110,13 @@ impl App {
                 && origin_post == Some(i)
             {
                 thread.close_gap(top, next);
+            }
+            // So does the comment opened from Saved's Comments tab, which is
+            // forgotten if it was removed.
+            if self.saved.open == Some(i)
+                && let Some(path) = self.saved.comment.take()
+            {
+                self.saved.comment = unshift(&path, top);
             }
         }
         if let Some(kept) = kept {
@@ -1849,7 +2143,7 @@ impl App {
         if self.shown_index() == Some(post) && self.find.as_ref().is_some_and(gone) {
             self.find = None;
         }
-        let origin_post = self.view.get(self.selected).copied();
+        let origin_post = self.base_post();
         if let Some(Profile {
             origin: Origin::Post { find, .. },
             ..
@@ -2079,6 +2373,10 @@ impl App {
     }
 
     fn on_feed_key(&mut self, code: KeyCode) {
+        if self.on_saved_comments() {
+            self.on_saved_key(code);
+            return;
+        }
         match code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Esc if !self.query.is_empty() => {
@@ -2112,6 +2410,7 @@ impl App {
             KeyCode::Char('/') => self.mode = Mode::Search,
             KeyCode::Char('?') => self.help = Some(Help::default()),
             KeyCode::Char('C') => self.open_form(),
+            KeyCode::Char('t') => self.switch_saved_tab(ProfileTab::Comments),
             _ => {}
         }
     }
@@ -2188,7 +2487,7 @@ impl App {
         self.form = PostForm::default();
         self.posts.push(post);
         let new = self.posts.len() - 1;
-        self.feed = Feed::Group(group);
+        self.set_feed(Feed::Group(group));
         self.sort = Sort::New;
         self.query.clear();
         self.refresh();
@@ -2261,13 +2560,15 @@ impl App {
             }
             KeyCode::Char('q') | KeyCode::Esc | KeyCode::Backspace => {
                 self.find = None;
-                // A post opened from a profile goes back to it, as it was.
+                // A post opened from a profile goes back to it, as it was,
+                // and one opened from Saved's Comments tab to that tab.
                 match &mut self.profile {
                     Some(profile) => {
                         profile.open = None;
                         self.mode = Mode::Profile;
                         self.drop_regions();
                     }
+                    None if self.saved.open.is_some() => self.close_saved_post(),
                     None => self.mode = Mode::Feed,
                 }
                 return;
@@ -2302,8 +2603,14 @@ impl App {
                 }
                 scroll
             }
+            // The focused comment, or the post with none focused. A stub
+            // is never saved: nothing, not even a toast.
             KeyCode::Char('s') => {
-                self.toggle_save();
+                match (focus, self.shown_index()) {
+                    (Some(path), Some(i)) => self.toggle_comment_save(i, &path),
+                    (Some(_), None) => {}
+                    (None, _) => self.toggle_save(),
+                }
                 scroll
             }
             KeyCode::Char('m') => {
@@ -3229,7 +3536,7 @@ mod tests {
     }
 
     #[test]
-    fn save_and_share_act_on_the_post_and_enter_needs_focus() {
+    fn save_acts_on_the_focused_comment_share_on_the_post_and_enter_needs_focus() {
         let mut app = thread_sample();
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
@@ -3238,8 +3545,9 @@ mod tests {
 
         press(&mut app, KeyCode::Char('n'));
         press(&mut app, KeyCode::Char('s'));
-        assert!(app.posts[0].saved);
-        assert_eq!(app.status, Some("Post saved"));
+        assert!(app.posts[0].comments[0].saved, "the focused comment");
+        assert!(!app.posts[0].saved, "not the post");
+        assert_eq!(app.status, Some("Comment saved"));
         press(&mut app, KeyCode::Char('c'));
         assert_eq!(app.status, Some("Link copied to clipboard!"));
         assert_eq!(focused(&app), Some("a"), "still focused");
@@ -4804,8 +5112,10 @@ mod tests {
         assert_eq!(app.posts[0].comments[0].vote, Vote::Up, "a votes alice");
         press(&mut app, KeyCode::Char('z'));
         assert_eq!(app.posts[0].comments[0].vote, Vote::Down);
+        // `s` saves the focused match, alice, not the post.
         press(&mut app, KeyCode::Char('s'));
-        assert_eq!(app.status, Some("Post saved"));
+        assert_eq!(app.status, Some("Comment saved"));
+        assert!(app.posts[0].comments[0].saved && !app.posts[0].saved);
         press(&mut app, KeyCode::Char('c'));
         assert_eq!(app.status, Some("Link copied to clipboard!"));
         press_str(&mut app, "jjG");
@@ -7367,9 +7677,14 @@ mod tests {
         assert_eq!(app.thread.focus, Some(vec![2]));
         click_target(&mut app, Target::Comment(vec![2]));
         assert!(app.thread.collapsed.contains(&vec![2]));
-        // And the post's keys still act on the post.
+        // A stub is never saved: `s` does nothing, not even toast.
+        let before = format!("{:?}", app.posts);
         press(&mut app, KeyCode::Char('s'));
-        assert_eq!(app.status, Some("Post saved"));
+        assert_eq!(app.status, None);
+        assert_eq!(format!("{:?}", app.posts), before);
+        // And `m` still acts on the post.
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(app.status, Some("Marked unread"));
     }
 
     #[test]
@@ -8105,5 +8420,679 @@ mod tests {
         press_str(&mut app, "merge them");
         assert_eq!(app.match_number(), (0, 0), "find skips them too");
         assert_eq!(app.thread.focus, None);
+    }
+
+    // ---- Saved comments ----
+
+    /// Three posts, nothing saved. "first" (Eng): ann (3h) with bob (1h)
+    /// under it and cat (2h) under bob, then dan (1h). "second" (Dogs,
+    /// hidden): eve (1h), fay (0h). "third" (Eng): gus (2h). Home lists
+    /// "first" then "third".
+    fn saved_sample() -> App {
+        let c = |author, hours| data::c(author, 1, hours, "text");
+        let mut first = post(0, 50, 1, "first");
+        first.comments = vec![
+            c("ann", 3).with(vec![c("bob", 1).with(vec![c("cat", 2)])]),
+            c("dan", 1),
+        ];
+        let mut second = post(1, 40, 1, "second");
+        second.hidden = true;
+        second.comments = vec![c("eve", 1), c("fay", 0)];
+        let mut third = post(0, 10, 2, "third");
+        third.comments = vec![c("gus", 2)];
+        App::with_data(
+            vec![group("Eng", true), group("Dogs", false)],
+            vec![first, second, third],
+        )
+    }
+
+    fn save_every_comment(app: &mut App) {
+        fn walk(comments: &mut [Comment]) {
+            for comment in comments {
+                comment.saved = true;
+                walk(&mut comment.replies);
+            }
+        }
+        for post in &mut app.posts {
+            walk(&mut post.comments);
+        }
+    }
+
+    /// The Comments tab's list, by author (`you` for yours).
+    fn entry_authors(app: &App) -> Vec<&'static str> {
+        app.saved
+            .list
+            .iter()
+            .map(|(i, path)| comment(&app.posts[*i].comments, path).unwrap().author)
+            .collect()
+    }
+
+    fn selected_entry(app: &App) -> &'static str {
+        entry_authors(app)[app.saved.spot.selected]
+    }
+
+    fn to_saved_comments(app: &mut App) {
+        go_to(app, Feed::Saved);
+        press(app, KeyCode::Char('t'));
+        assert!(app.on_saved_comments());
+        assert_eq!(app.mode, Mode::Feed);
+    }
+
+    /// `snapshot` and Saved's tabs.
+    fn saved_state(app: &App) -> String {
+        format!("{} {:?}", snapshot(app), app.saved)
+    }
+
+    /// Presses Esc until the post view is left.
+    fn leave_post(app: &mut App) {
+        for _ in 0..3 {
+            if !matches!(app.mode, Mode::Post { .. }) {
+                return;
+            }
+            press(app, KeyCode::Esc);
+        }
+        assert!(!matches!(app.mode, Mode::Post { .. }));
+    }
+
+    #[test]
+    fn s_saves_the_focused_comment_or_with_none_the_post() {
+        let mut app = saved_sample();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Comment saved"));
+        assert!(app.posts[0].comments[0].saved, "ann");
+        assert!(!app.posts[0].saved, "not the post");
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Comment unsaved"));
+        assert!(!app.posts[0].comments[0].saved);
+        press(&mut app, KeyCode::Char('s'));
+        // With nothing focused, the post, exactly as before.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Post saved"));
+        assert!(app.posts[0].saved);
+        assert!(app.posts[0].comments[0].saved, "ann stays saved");
+        // And the comment's save leaves the post's alone.
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('s'));
+        assert!(!app.posts[0].comments[0].saved && app.posts[0].saved);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Post unsaved"));
+        assert!(!app.posts[0].comments[0].saved && !app.posts[0].saved);
+    }
+
+    #[test]
+    fn a_click_on_a_comments_save_label_focuses_and_toggles_it() {
+        let mut app = saved_sample();
+        press(&mut app, KeyCode::Enter);
+        click_target(&mut app, Target::SaveComment(vec![1]));
+        assert_eq!(app.thread.focus, Some(vec![1]), "dan focused");
+        assert!(!app.thread.reveal, "on screen already");
+        assert!(app.posts[0].comments[1].saved);
+        assert_eq!(app.status, Some("Comment saved"));
+        click_target(&mut app, Target::SaveComment(vec![1]));
+        assert!(!app.posts[0].comments[1].saved);
+        assert_eq!(app.status, Some("Comment unsaved"));
+        assert!(!app.posts[0].saved, "never the post");
+        // A comment hidden under a collapsed one is a stale region.
+        click_target(&mut app, Target::Comment(vec![0]));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.thread.collapsed.contains(&vec![0]));
+        let before = saved_state(&app);
+        click_target(&mut app, Target::SaveComment(vec![0, 0]));
+        assert_eq!(saved_state(&app), before);
+        // Neither the feed nor a profile acts on it.
+        leave_post(&mut app);
+        let before = saved_state(&app);
+        click_target(&mut app, Target::SaveComment(vec![1]));
+        assert_eq!(saved_state(&app), before, "the feed");
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(app.mode, Mode::Profile);
+        let before = saved_state(&app);
+        click_target(&mut app, Target::SaveComment(vec![1]));
+        assert_eq!(saved_state(&app), before, "a profile");
+
+        // A stub is never saved, by a click either.
+        let mut app = edit_sample();
+        focus_nth(&mut app, 6);
+        delete(&mut app);
+        unfocus(&mut app);
+        let before = format!("{:?}", app.posts);
+        click_target(&mut app, Target::SaveComment(vec![2]));
+        assert_eq!(format!("{:?}", app.posts), before);
+        assert_eq!((app.status, app.thread.focus.clone()), (None, None));
+    }
+
+    #[test]
+    fn deleting_a_saved_comment_of_yours_unsaves_it() {
+        // A leaf: removed, so gone from the list.
+        let mut app = edit_sample();
+        focus_nth(&mut app, 5);
+        assert_eq!(focus_name(&app).as_deref(), Some("two"));
+        press(&mut app, KeyCode::Char('s'));
+        assert!(at(&app, &[1]).saved);
+        assert_eq!(app.saved_comments(), [(0, vec![1])]);
+        delete(&mut app);
+        assert!(!outline(&app).contains(&"two".to_owned()));
+        assert_eq!(app.saved_comments(), []);
+        // With replies: a stub, its `saved` cleared, its replies kept.
+        focus_nth(&mut app, 5);
+        assert_eq!(focus_name(&app).as_deref(), Some("three"));
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.saved_comments(), [(0, vec![1]), (0, vec![1, 0])]);
+        press(&mut app, KeyCode::Char('p'));
+        delete(&mut app);
+        let stub = at(&app, &[1]);
+        assert!(stub.deleted && !stub.saved);
+        assert!(at(&app, &[1, 0]).saved, "its reply stays saved");
+        assert_eq!(app.saved_comments(), [(0, vec![1, 0])]);
+    }
+
+    #[test]
+    fn the_comments_tab_lists_every_saved_comment_newest_first() {
+        let mut app = saved_sample();
+        // Collapsing is the post view's state, not the comment's.
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.thread.collapsed.contains(&vec![0]));
+        leave_post(&mut app);
+        save_every_comment(&mut app);
+        to_saved_comments(&mut app);
+        // Ties in seed order: by post, then in pre-order. The hidden
+        // post's comments are listed too.
+        assert_eq!(
+            entry_authors(&app),
+            ["fay", "bob", "dan", "eve", "cat", "gus", "ann"]
+        );
+        assert_eq!(app.saved.list[0], (1, vec![1]));
+        assert_eq!(app.saved.list[4], (0, vec![0, 0, 0]));
+        assert_eq!(app.saved.spot, Spot::default());
+        // The Posts tab is the feed: no post is saved.
+        assert!(app.view.is_empty());
+    }
+
+    #[test]
+    fn t_and_tab_clicks_switch_saveds_tabs_and_stale_targets_do_nothing() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        app.posts[0].saved = true;
+        // `t` does nothing outside Saved.
+        let before = saved_state(&app);
+        press(&mut app, KeyCode::Char('t'));
+        click_target(&mut app, Target::Tab(ProfileTab::Comments));
+        assert_eq!(saved_state(&app), before);
+        assert_eq!(app.saved, Saved::default());
+
+        go_to(&mut app, Feed::Saved);
+        assert_eq!(app.saved.tab, ProfileTab::Posts, "Saved starts on Posts");
+        assert_eq!(app.saved.list.len(), 7, "the list is built going there");
+        assert_eq!(app.view, [0]);
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.saved.tab, ProfileTab::Comments);
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.saved.tab, ProfileTab::Posts);
+        click_target(&mut app, Target::Tab(ProfileTab::Comments));
+        assert_eq!(app.saved.tab, ProfileTab::Comments);
+        click_target(&mut app, Target::Tab(ProfileTab::Comments));
+        assert_eq!(app.saved.tab, ProfileTab::Comments, "the active one");
+        click_target(&mut app, Target::Tab(ProfileTab::Posts));
+        assert_eq!(app.saved.tab, ProfileTab::Posts);
+
+        // An entry is only ever on the Comments tab, a card only on Posts.
+        let before = saved_state(&app);
+        click_target(&mut app, Target::Entry(0));
+        assert_eq!(saved_state(&app), before);
+        press(&mut app, KeyCode::Char('t'));
+        let before = saved_state(&app);
+        for target in [
+            Target::Card(0),
+            Target::Vote(0, Vote::Up),
+            Target::Save(0),
+            Target::Author(0),
+            Target::Entry(7),
+        ] {
+            click_target(&mut app, target.clone());
+            assert_eq!(saved_state(&app), before, "{target:?}");
+        }
+        assert_eq!(app.status, None);
+    }
+
+    #[test]
+    fn the_comments_list_is_kept_until_it_is_rebuilt() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        to_saved_comments(&mut app);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(selected_entry(&app), "bob");
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Comment unsaved"));
+        assert!(!at_post(&app, 0, &[0, 0]).saved);
+        assert_eq!(app.saved.list.len(), 7, "still listed");
+        assert_eq!(selected_entry(&app), "bob");
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Comment saved"));
+        assert!(at_post(&app, 0, &[0, 0]).saved);
+        press(&mut app, KeyCode::Char('s'));
+        // Going to Posts and back rebuilds it, the selection kept as an index.
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.saved.list.len(), 7, "the Posts tab doesn't rebuild it");
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(
+            entry_authors(&app),
+            ["fay", "dan", "eve", "cat", "gus", "ann"]
+        );
+        assert_eq!(selected_entry(&app), "dan");
+        // Saving elsewhere shows only after a rebuild, too.
+        press(&mut app, KeyCode::Char('t'));
+        app.posts[0].comments[0].replies[0].saved = true;
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.saved.list.len(), 7);
+    }
+
+    fn at_post<'a>(app: &'a App, post: usize, path: &[usize]) -> &'a Comment {
+        comment(&app.posts[post].comments, path).unwrap()
+    }
+
+    #[test]
+    fn a_and_z_vote_on_the_selected_entry() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        to_saved_comments(&mut app);
+        let fay = |app: &App| {
+            let c = at_post(app, 1, &[1]);
+            (c.vote, c.score)
+        };
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(fay(&app), (Vote::Up, 2));
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(fay(&app), (Vote::None, 1));
+        press(&mut app, KeyCode::Char('z'));
+        assert_eq!(fay(&app), (Vote::Down, 0));
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(fay(&app), (Vote::Up, 2), "flipped");
+        assert_eq!(app.posts[1].score, 40, "not the post");
+        assert_eq!(entry_authors(&app)[0], "fay", "nothing re-sorted");
+        // `c` toasts.
+        press(&mut app, KeyCode::Char('c'));
+        assert_eq!(app.status, Some("Link copied to clipboard!"));
+    }
+
+    #[test]
+    fn slash_sorts_and_their_clicks_go_to_the_posts_tab_first() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        app.posts[0].saved = true;
+        app.posts[2].saved = true;
+        to_saved_comments(&mut app);
+        press(&mut app, KeyCode::Char('/'));
+        assert_eq!((app.saved.tab, app.mode), (ProfileTab::Posts, Mode::Search));
+        press_str(&mut app, "third");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.view, [2], "a kept search filters the Posts tab");
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.saved.list.len(), 7, "and not the Comments tab");
+        // Esc clears it there too, as the header says.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.query.as_str(), app.view.len()), ("", 2));
+        assert!(app.on_saved_comments());
+
+        for (key, sort) in [('2', Sort::New), ('3', Sort::Top), ('1', Sort::Hot)] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!((app.saved.tab, app.sort), (ProfileTab::Posts, sort));
+            press(&mut app, KeyCode::Char('t'));
+        }
+        press(&mut app, KeyCode::Tab);
+        assert_eq!((app.saved.tab, app.sort), (ProfileTab::Posts, Sort::New));
+        press(&mut app, KeyCode::Char('t'));
+        click_target(&mut app, Target::Sort(Sort::Rising));
+        assert_eq!((app.saved.tab, app.sort), (ProfileTab::Posts, Sort::Rising));
+        press(&mut app, KeyCode::Char('t'));
+        click_target(&mut app, Target::Search);
+        assert_eq!((app.saved.tab, app.mode), (ProfileTab::Posts, Mode::Search));
+    }
+
+    #[test]
+    fn other_keys_do_nothing_on_the_comments_tab_and_some_work_as_in_the_feed() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        app.posts[0].saved = true;
+        to_saved_comments(&mut app);
+        press(&mut app, KeyCode::Char('j'));
+        let before = saved_state(&app);
+        for key in [
+            'h', 'm', 'J', 'u', '5', '9', 'n', 'p', 'r', 'e', 'D', 'y', ' ',
+        ] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(saved_state(&app), before, "{key}");
+        }
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(saved_state(&app), before, "Esc with no kept search");
+        // `v`, `?`, `C` and `q` as in the feed.
+        press(&mut app, KeyCode::Char('v'));
+        assert_eq!(
+            (app.density, app.status),
+            (Density::Compact, Some("Compact view"))
+        );
+        press(&mut app, KeyCode::Char('?'));
+        assert!(app.help.is_some());
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('C'));
+        assert_eq!(app.mode, Mode::Create);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.on_saved_comments(), "the form leaves the tab alone");
+        assert_eq!(selected_entry(&app), "bob");
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn an_empty_comments_tab_does_nothing() {
+        let mut app = saved_sample();
+        to_saved_comments(&mut app);
+        assert!(app.saved.list.is_empty());
+        let before = saved_state(&app);
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Char('a'),
+            KeyCode::Char('z'),
+            KeyCode::Char('s'),
+            KeyCode::Char('c'),
+            KeyCode::Char('j'),
+            KeyCode::Char('G'),
+        ] {
+            press(&mut app, code);
+            assert_eq!(saved_state(&app), before, "{code:?}");
+        }
+        click_target(&mut app, Target::Entry(0));
+        assert_eq!(saved_state(&app), before);
+    }
+
+    #[test]
+    fn going_to_saved_always_starts_on_posts_and_leaving_forgets_the_tab() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        to_saved_comments(&mut app);
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.saved.spot.selected, 6);
+        for key in [']', '['] {
+            press(&mut app, KeyCode::Char(key));
+            assert_ne!(app.feed, Feed::Saved);
+            assert_eq!(app.saved, Saved::default(), "{key}: forgotten");
+            press(&mut app, KeyCode::Char(if key == ']' { '[' } else { ']' }));
+            assert_eq!(app.feed, Feed::Saved);
+            assert_eq!(app.saved.tab, ProfileTab::Posts);
+            press(&mut app, KeyCode::Char('t'));
+            assert_eq!(app.saved.spot.selected, 0, "{key}: at the top");
+            press(&mut app, KeyCode::Char('G'));
+        }
+        // The nav: Saved itself does nothing, another feed forgets.
+        click_target(&mut app, Target::Feed(Feed::Saved));
+        assert!(app.on_saved_comments());
+        assert_eq!(app.saved.spot.selected, 6);
+        click_target(&mut app, Target::Feed(Feed::Home));
+        assert_eq!(app.saved, Saved::default());
+        click_target(&mut app, Target::Feed(Feed::Saved));
+        assert_eq!(app.saved.tab, ProfileTab::Posts);
+        // Posting from the tab leaves Saved too.
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('C'));
+        press_str(&mut app, "hello");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.feed, Feed::Group(0));
+        assert_eq!(app.saved, Saved::default());
+    }
+
+    #[test]
+    fn the_wheel_and_a_click_on_an_entry_on_the_comments_tab() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        to_saved_comments(&mut app);
+        app.hits = Some(Hits::default());
+        for _ in 0..9 {
+            mouse(&mut app, MouseEventKind::ScrollDown, 0, 0);
+        }
+        assert_eq!(app.saved.spot.selected, 6, "clamped");
+        mouse(&mut app, MouseEventKind::ScrollUp, 0, 0);
+        assert_eq!(app.saved.spot.selected, 5);
+        assert_eq!(app.selected, 0, "not the feed's selection");
+        click_target(&mut app, Target::Entry(2));
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert_eq!(app.thread.focus, Some(vec![1]), "dan");
+        assert_eq!(app.saved.spot.selected, 2);
+    }
+
+    #[test]
+    fn enter_opens_a_saved_comment_focused_and_revealed_without_touching_the_feed() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        app.posts[0].saved = true;
+        app.posts[2].saved = true;
+        // bob is under ann, collapsed in the last post view of "first".
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Enter);
+        leave_post(&mut app);
+        app.posts[0].read = false;
+        go_to(&mut app, Feed::Saved);
+        press(&mut app, KeyCode::Char('j'));
+        app.offset = 1;
+        let feed = (app.view.clone(), app.selected, app.offset);
+        assert_eq!(feed, (vec![0, 2], 1, 1));
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Post { scroll: 0 });
+        assert_eq!(
+            app.thread,
+            Thread {
+                focus: Some(vec![0, 0]),
+                collapsed: HashSet::new(),
+                reveal: true,
+            }
+        );
+        assert_eq!((app.find.clone(), app.shown_index()), (None, Some(0)));
+        assert!(app.posts[0].read, "opened, so read");
+        assert_eq!(app.saved.open, Some(0));
+        // Every key acts on this post, though the feed selects "third".
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(at_post(&app, 0, &[0, 0]).vote, Vote::Up, "bob");
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.thread.focus, Some(vec![0, 0, 0]), "cat");
+        press(&mut app, KeyCode::Char('/'));
+        press_str(&mut app, "text");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.find.is_some());
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Post unsaved"));
+        assert!(!app.posts[0].saved && app.posts[2].saved);
+        press(&mut app, KeyCode::Char('r'));
+        press_str(&mut app, "hi");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.posts[0].comments[0].body, "hi");
+        assert_eq!((app.view.clone(), app.selected, app.offset), feed);
+        // Back on the Comments tab, on bob, at his new path.
+        leave_post(&mut app);
+        assert!(app.on_saved_comments());
+        assert_eq!(app.mode, Mode::Feed);
+        assert_eq!(selected_entry(&app), "bob");
+        assert_eq!(app.saved.list[app.saved.spot.selected], (0, vec![1, 0]));
+        assert_eq!((app.saved.open, app.saved.comment.clone()), (None, None));
+        assert_eq!((app.view.clone(), app.selected, app.offset), feed);
+    }
+
+    #[test]
+    fn back_selects_the_opened_comment_after_a_reply_is_posted_above_it() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        to_saved_comments(&mut app);
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        assert_eq!(selected_entry(&app), "cat");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.thread.focus, Some(vec![0, 0, 0]));
+        // A top-level comment, saved: newest, so first in the list, and
+        // cat's path moves to [1, 0, 0].
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('r'));
+        press_str(&mut app, "mine");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Comment saved"));
+        assert_eq!(app.saved.comment, Some(vec![1, 0, 0]));
+        leave_post(&mut app);
+        assert_eq!(
+            entry_authors(&app),
+            ["you", "fay", "bob", "dan", "eve", "cat", "gus", "ann"]
+        );
+        assert_eq!(app.saved.spot.selected, 5);
+        assert_eq!(app.saved.list[5], (0, vec![1, 0, 0]));
+    }
+
+    #[test]
+    fn back_selects_the_opened_comment_after_one_of_yours_before_it_is_deleted() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        // Yours, saved, first in "first" and first in the list.
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('r'));
+        press_str(&mut app, "mine");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('s'));
+        leave_post(&mut app);
+        to_saved_comments(&mut app);
+        assert_eq!(
+            entry_authors(&app),
+            ["you", "fay", "bob", "dan", "eve", "cat", "gus", "ann"]
+        );
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        assert_eq!(app.saved.list[3], (0, vec![2]), "dan");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.focused_comment().unwrap().author, "you");
+        delete(&mut app);
+        assert_eq!(app.saved.comment, Some(vec![1]), "dan moved back up");
+        leave_post(&mut app);
+        assert_eq!(selected_entry(&app), "dan");
+        assert_eq!(app.saved.spot.selected, 2);
+        assert_eq!(app.saved.list[2], (0, vec![1]));
+    }
+
+    #[test]
+    fn back_keeps_the_index_clamped_when_the_opened_comment_was_unsaved() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        to_saved_comments(&mut app);
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(selected_entry(&app), "ann");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status, Some("Comment unsaved"));
+        leave_post(&mut app);
+        assert_eq!(app.saved.list.len(), 6);
+        assert_eq!(app.saved.spot.selected, 5, "the same index, clamped");
+        assert_eq!(selected_entry(&app), "gus");
+        // The same index when it is unsaved in the middle.
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('s'));
+        leave_post(&mut app);
+        assert_eq!((app.saved.spot.selected, selected_entry(&app)), (1, "dan"));
+    }
+
+    #[test]
+    fn u_from_a_saved_comments_post_and_back_twice_lands_on_the_comments_tab() {
+        let mut app = saved_sample();
+        save_every_comment(&mut app);
+        app.posts[2].saved = true;
+        to_saved_comments(&mut app);
+        let feed = (app.view.clone(), app.selected, app.offset);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        // bob's profile, whose way back is the post.
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(app.mode, Mode::Profile);
+        assert_eq!(profile(&app).author, "bob");
+        assert!(matches!(profile(&app).origin, Origin::Post { .. }));
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode, Mode::Post { .. }));
+        assert_eq!(app.thread.focus, Some(vec![0, 0]));
+        assert_eq!(app.shown_index(), Some(0));
+        // Again, this time replying in a post opened from the profile: the
+        // same post, so bob's path moves.
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(profile(&app).open, Some(0));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('r'));
+        press_str(&mut app, "first!");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.mode, Mode::Profile);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(matches!(app.mode, Mode::Post { .. }));
+        assert_eq!(app.thread.focus, Some(vec![1, 0]), "bob, shifted");
+        leave_post(&mut app);
+        assert!(app.on_saved_comments());
+        assert_eq!(selected_entry(&app), "bob");
+        assert_eq!(app.saved.list[1], (0, vec![1, 0]));
+        assert_eq!((app.view.clone(), app.selected, app.offset), feed);
+    }
+
+    #[test]
+    fn a_digit_and_m_in_a_post_opened_from_saved_act_on_that_post_not_the_feeds() {
+        let mut app = saved_sample();
+        // Both posts have an open poll, so a vote landing on the wrong one
+        // would show.
+        for i in [0, 2] {
+            app.posts[i].poll = Some(Poll::new(&[("yes", 3), ("no", 1)]));
+        }
+        app.posts[0].saved = true;
+        app.posts[2].comments[0].saved = true;
+        go_to(&mut app, Feed::Saved);
+        assert_eq!(
+            (app.view.clone(), app.selected),
+            (vec![0], 0),
+            "the feed selects \"first\""
+        );
+        let first = format!("{:?}", app.posts[0]);
+        let feed = (app.view.clone(), app.selected, app.offset);
+
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.saved.list, [(2, vec![0])], "gus, on \"third\"");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.shown_index(), Some(2));
+        assert!(app.posts[2].read, "opening marked \"third\" read");
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.status, Some("Vote recorded"));
+        let poll = app.posts[2].poll.as_ref().unwrap();
+        assert_eq!((poll.choice, poll.options[1].votes), (Some(1), 2));
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(app.status, Some("Marked unread"));
+        assert!(!app.posts[2].read);
+        // With the focus cleared, `a` votes on "third" too.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.posts[2].vote, Vote::Up);
+        // "first", the feed's selected post, is untouched, and so is the feed.
+        assert_eq!(format!("{:?}", app.posts[0]), first);
+        assert_eq!((app.view.clone(), app.selected, app.offset), feed);
+        leave_post(&mut app);
+        assert!(app.on_saved_comments());
+        assert_eq!(format!("{:?}", app.posts[0]), first);
+        assert_eq!((app.view.clone(), app.selected, app.offset), feed);
     }
 }

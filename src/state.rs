@@ -1,4 +1,4 @@
-//! Votes, saves, hidden posts, read posts, poll votes and group membership, kept between
+//! Votes, saves (of posts and comments), hidden posts, read posts, poll votes and group membership, kept between
 //! runs in a small text file (see Persistence in PLAN.md).
 
 use std::collections::HashMap;
@@ -34,9 +34,17 @@ const VERSION_HIDDEN: &str = "workit-state 2";
 /// `read` records, and one from before polls accepts it.
 const VERSION_READ: &str = "workit-state 3";
 
-/// The version line of a file with at least one `poll` record. A build from
-/// before polls refuses it instead of dropping the `poll` records.
+/// The version line of a file with at least one `poll` record and no
+/// comment `saved` record. A build from before polls refuses it instead of
+/// dropping the `poll` records, and one from before saved comments accepts
+/// it.
 const VERSION_POLL: &str = "workit-state 4";
+
+/// The version line of a file with at least one `saved` record naming a
+/// comment. A build from before saved comments would take such a line for a
+/// malformed one and drop it on its next save, so it refuses this version
+/// instead.
+const VERSION_SAVED_COMMENTS: &str = "workit-state 5";
 
 /// The largest state file loaded. Far above anything the seed can produce:
 /// every item in it changed is a few dozen KiB.
@@ -191,11 +199,13 @@ fn push_record<'a>(out: &mut String, fields: impl IntoIterator<Item = &'a str>) 
 
 /// The state file for `app`: the version line, then one record for each
 /// group whose `joined` differs from `seed_joined`, each saved post, each
-/// hidden post, each read post, each post whose poll you voted on, and each
-/// post or comment with a vote, in seed order. The version is
-/// `VERSION_POLL` when a `poll` record is written, else `VERSION_READ` when
-/// a `read` record is, else `VERSION_HIDDEN` when a `hidden` record is, and
-/// `VERSION` otherwise: the oldest version that knows every record written.
+/// hidden post, each read post, each post whose poll you voted on, each
+/// saved comment, and each post or comment with a vote, in seed order. The
+/// version is `VERSION_SAVED_COMMENTS` when a comment's `saved` record is
+/// written, else `VERSION_POLL` when a `poll` record is, else `VERSION_READ`
+/// when a `read` record is, else `VERSION_HIDDEN` when a `hidden` record is,
+/// and `VERSION` otherwise: the oldest version that knows every record
+/// written.
 fn encode(app: &App, seed_joined: &[bool]) -> String {
     let items = items(app);
     let owners = owners(&items);
@@ -203,6 +213,7 @@ fn encode(app: &App, seed_joined: &[bool]) -> String {
     let mut any_hidden = false;
     let mut any_read = false;
     let mut any_poll = false;
+    let mut any_saved_comment = false;
     for (key, item) in &items {
         if owners[key.as_slice()] != item {
             continue;
@@ -250,10 +261,14 @@ fn encode(app: &App, seed_joined: &[bool]) -> String {
             }
             Item::Comment(i, path) => {
                 let comments = &app.posts[*i].comments;
-                path[1..]
+                let comment = path[1..]
                     .iter()
-                    .fold(&comments[path[0]], |comment, &n| &comment.replies[n])
-                    .vote
+                    .fold(&comments[path[0]], |comment, &n| &comment.replies[n]);
+                if comment.saved {
+                    record("saved", None, None);
+                    any_saved_comment = true;
+                }
+                comment.vote
             }
         };
         match vote {
@@ -262,7 +277,9 @@ fn encode(app: &App, seed_joined: &[bool]) -> String {
             Vote::None => {}
         }
     }
-    let version = if any_poll {
+    let version = if any_saved_comment {
+        VERSION_SAVED_COMMENTS
+    } else if any_poll {
         VERSION_POLL
     } else if any_read {
         VERSION_READ
@@ -277,6 +294,7 @@ fn encode(app: &App, seed_joined: &[bool]) -> String {
 /// One line of a state file, unescaped but not yet matched to an item.
 enum Record {
     Group(bool, String),
+    /// A post's key, or (in a `VERSION_SAVED_COMMENTS` file) a comment's.
     Saved(Vec<String>),
     Hidden(Vec<String>),
     Read(Vec<String>),
@@ -288,20 +306,22 @@ enum Record {
 /// The record kinds a file's version line allows beyond version 1's.
 #[derive(Debug, Clone, Copy)]
 struct Known {
-    /// `hidden`, in `VERSION_HIDDEN`, `VERSION_READ` and `VERSION_POLL`
-    /// files.
+    /// `hidden`, in every version from `VERSION_HIDDEN` on.
     hidden: bool,
-    /// `read`, in `VERSION_READ` and `VERSION_POLL` files.
+    /// `read`, in every version from `VERSION_READ` on.
     read: bool,
-    /// `poll`, in `VERSION_POLL` files only.
+    /// `poll`, in `VERSION_POLL` and `VERSION_SAVED_COMMENTS` files.
     poll: bool,
+    /// `saved` with a comment's key, in `VERSION_SAVED_COMMENTS` files only.
+    saved_comment: bool,
 }
 
 impl Record {
     /// `None` for a malformed line: a bad escape, an unknown kind or value,
     /// or the wrong number of fields. `known` says which kinds this file's
-    /// version allows: a `hidden`, `read` or `poll` line in a version that
-    /// doesn't know it is malformed.
+    /// version allows: a `hidden`, `read` or `poll` line, or a `saved` line
+    /// with a comment's key, in a version that doesn't know it is
+    /// malformed.
     fn parse(line: &str, known: Known) -> Option<Record> {
         let fields: Vec<String> = line.split('\t').map(unescape).collect::<Option<_>>()?;
         let (kind, rest) = fields.split_first()?;
@@ -315,6 +335,9 @@ impl Record {
                 Some(Record::Group(joined, name.clone()))
             }
             ("saved", key) if key.len() == POST_KEY_LEN => Some(Record::Saved(key.to_vec())),
+            ("saved", key) if known.saved_comment && is_comment_key(key) => {
+                Some(Record::Saved(key.to_vec()))
+            }
             ("hidden", key) if known.hidden && key.len() == POST_KEY_LEN => {
                 Some(Record::Hidden(key.to_vec()))
             }
@@ -324,9 +347,7 @@ impl Record {
             ("poll", [key @ .., label]) if known.poll && key.len() + 1 == POLL_LEN => {
                 Some(Record::Poll(key.to_vec(), label.clone()))
             }
-            ("vote", [value, key @ ..])
-                if key.len() >= POST_KEY_LEN && (key.len() - POST_KEY_LEN).is_multiple_of(2) =>
-            {
+            ("vote", [value, key @ ..]) if key.len() == POST_KEY_LEN || is_comment_key(key) => {
                 let vote = match value.as_str() {
                     "up" => Vote::Up,
                     "down" => Vote::Down,
@@ -353,7 +374,8 @@ impl Record {
             },
             Record::Saved(key) => match owner(&key)? {
                 Item::Post(i) => Some(Change::Save(*i)),
-                _ => None,
+                Item::Comment(i, path) => Some(Change::SaveComment(*i, path.clone())),
+                Item::Group(_) => None,
             },
             Record::Hidden(key) => match owner(&key)? {
                 Item::Post(i) => Some(Change::Hide(*i)),
@@ -380,9 +402,16 @@ impl Record {
     }
 }
 
+/// A comment's key: its post's (3 fields), then an author and a body for
+/// each level down to it, at least one.
+fn is_comment_key(key: &[String]) -> bool {
+    key.len() > POST_KEY_LEN && (key.len() - POST_KEY_LEN).is_multiple_of(2)
+}
+
 enum Change {
     Join(usize, bool),
     Save(usize),
+    SaveComment(usize, CommentPath),
     Hide(usize),
     Read(usize),
     /// Your vote in a post's poll: the post and the option.
@@ -399,8 +428,9 @@ fn set_vote(current: &mut Vote, score: &mut i32, vote: Vote) {
     }
 }
 
-/// The file's first line isn't `VERSION`, `VERSION_HIDDEN`, `VERSION_READ` or
-/// `VERSION_POLL`: it is empty, garbage, binary, or from a newer version.
+/// The file's first line isn't `VERSION`, `VERSION_HIDDEN`, `VERSION_READ`,
+/// `VERSION_POLL` or `VERSION_SAVED_COMMENTS`: it is empty, garbage, binary,
+/// or from a newer version.
 #[derive(Debug, PartialEq, Eq)]
 struct Unrecognized;
 
@@ -415,21 +445,31 @@ fn apply(app: &mut App, bytes: &[u8]) -> Result<usize, Unrecognized> {
             hidden: false,
             read: false,
             poll: false,
+            saved_comment: false,
         },
         Some(line) if line == VERSION_HIDDEN.as_bytes() => Known {
             hidden: true,
             read: false,
             poll: false,
+            saved_comment: false,
         },
         Some(line) if line == VERSION_READ.as_bytes() => Known {
             hidden: true,
             read: true,
             poll: false,
+            saved_comment: false,
         },
         Some(line) if line == VERSION_POLL.as_bytes() => Known {
             hidden: true,
             read: true,
             poll: true,
+            saved_comment: false,
+        },
+        Some(line) if line == VERSION_SAVED_COMMENTS.as_bytes() => Known {
+            hidden: true,
+            read: true,
+            poll: true,
+            saved_comment: true,
         },
         _ => return Err(Unrecognized),
     };
@@ -454,6 +494,11 @@ fn apply(app: &mut App, bytes: &[u8]) -> Result<usize, Unrecognized> {
         match change {
             Change::Join(g, joined) => app.groups[g].joined = joined,
             Change::Save(i) => app.posts[i].saved = true,
+            Change::SaveComment(i, path) => {
+                if let Some(comment) = app::comment_mut(&mut app.posts[i].comments, &path) {
+                    comment.saved = true;
+                }
+            }
             Change::Hide(i) => app.posts[i].hidden = true,
             Change::Read(i) => app.posts[i].read = true,
             // The vote was cast while the poll was open, so it counts even
@@ -587,8 +632,8 @@ impl Store {
                     store.writable = false;
                     Some(format!(
                         "{shown} doesn't start with \"{VERSION}\", \"{VERSION_HIDDEN}\", \
-                         \"{VERSION_READ}\" or \"{VERSION_POLL}\", so it wasn't loaded and was left \
-                         unchanged. This run's changes weren't saved."
+                         \"{VERSION_READ}\", \"{VERSION_POLL}\" or \"{VERSION_SAVED_COMMENTS}\", so \
+                         it wasn't loaded and was left unchanged. This run's changes weren't saved."
                     ))
                 }
             },
@@ -1108,7 +1153,8 @@ mod tests {
         for contents in [
             &b""[..],
             b"\n",
-            b"workit-state 5\nvote\tup\tEngineering\tdana\tdead code\n",
+            b"workit-state 6\nvote\tup\tEngineering\tdana\tdead code\n",
+            b"workit-state 5 \nvote\tup\tEngineering\tdana\tdead code\n",
             b"workit-state 4 \nvote\tup\tEngineering\tdana\tdead code\n",
             b"workit-state 3 \nvote\tup\tEngineering\tdana\tdead code\n",
             b"workit-state 2 \nvote\tup\tEngineering\tdana\tdead code\n",
@@ -1497,9 +1543,9 @@ mod tests {
 
     #[test]
     fn a_future_version_with_hidden_records_is_left_alone() {
-        let dir = TempDir::new("version-5");
+        let dir = TempDir::new("version-6");
         let path = dir.0.join("state");
-        let contents = "workit-state 5\n\
+        let contents = "workit-state 6\n\
             hidden\tFood\tchef\tpizza\n\
             read\tFood\tchef\tpizza\n\
             saved\tFood\tchef\tpizza\n";
@@ -1509,7 +1555,8 @@ mod tests {
         let message = message.unwrap();
         assert!(message.contains("left unchanged"), "{message}");
         assert!(message.contains(
-            "\"workit-state 1\", \"workit-state 2\", \"workit-state 3\" or \"workit-state 4\""
+            "\"workit-state 1\", \"workit-state 2\", \"workit-state 3\", \"workit-state 4\" or \
+             \"workit-state 5\""
         ));
         let pizza = find(&app, "pizza");
         assert_eq!(
@@ -2449,10 +2496,10 @@ mod tests {
     }
 
     #[test]
-    fn a_version_5_file_with_poll_records_is_left_alone() {
-        let dir = TempDir::new("version-5-poll");
+    fn a_version_6_file_with_poll_records_is_left_alone() {
+        let dir = TempDir::new("version-6-poll");
         let path = dir.0.join("state");
-        let contents = "workit-state 5\n\
+        let contents = "workit-state 6\n\
             poll\tEngineering\tdana\tdead code\tyes\n\
             read\tEngineering\tdana\tdead code\n";
         fs::write(&path, contents).unwrap();
@@ -2461,10 +2508,258 @@ mod tests {
         let message = message.unwrap();
         assert!(message.contains("left unchanged"), "{message}");
         assert!(message.contains(
-            "\"workit-state 1\", \"workit-state 2\", \"workit-state 3\" or \"workit-state 4\""
+            "\"workit-state 1\", \"workit-state 2\", \"workit-state 3\", \"workit-state 4\" or \
+             \"workit-state 5\""
         ));
         assert_eq!(poll_votes(&app, "dead code"), (vec![3, 1], None));
         press(&mut app, "\n2q");
+        store.save(&app).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        assert_eq!(dir.entries(), ["state"]);
+    }
+
+    // ---- Saved comments ----
+
+    /// "dead code" opened, marco and lin saved and lin downvoted, by key
+    /// presses: each comment's `saved` before its `vote`, in seed order.
+    const SAVED_COMMENTS: &str = "workit-state 5\n\
+        read\tEngineering\tdana\tdead code\n\
+        saved\tEngineering\tdana\tdead code\tmarco\tcongrats\n\
+        saved\tEngineering\tdana\tdead code\tmarco\tcongrats\tdana\tthanks\tlin\tdeep\n\
+        vote\tdown\tEngineering\tdana\tdead code\tmarco\tcongrats\tdana\tthanks\tlin\tdeep\n";
+
+    fn comment_at<'a>(app: &'a App, title: &str, path: &[usize]) -> &'a Comment {
+        app::comment(&find(app, title).comments, path).unwrap()
+    }
+
+    #[test]
+    fn saved_comments_round_trip_with_version_5() {
+        let dir = TempDir::new("saved-comments");
+        let path = dir.0.join("state");
+        let app = run(&path, seed(), |app| {
+            press(app, "\nns");
+            assert_eq!(app.status, Some("Comment saved"));
+            press(app, "nnzsq");
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), SAVED_COMMENTS);
+        assert!(!find(&app, "dead code").saved, "the post isn't saved");
+
+        let mut app = run(&path, seed(), |app| {
+            assert!(comment_at(app, "dead code", &[0]).saved, "marco");
+            assert!(!comment_at(app, "dead code", &[0, 0]).saved, "dana");
+            let lin = comment_at(app, "dead code", &[0, 0, 0]);
+            assert_eq!((lin.saved, lin.vote, lin.score), (true, Vote::Down, 29));
+            assert!(!comment_at(app, "dead code", &[1]).saved, "sam");
+            assert!(!find(app, "dead code").saved);
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), SAVED_COMMENTS);
+        // Restored saves are on Saved's Comments tab.
+        press(&mut app, "]]]t");
+        assert!(app.on_saved_comments());
+        assert_eq!(app.saved.list, [(0, vec![0]), (0, vec![0, 0, 0])]);
+    }
+
+    #[test]
+    fn your_saved_comments_are_never_written() {
+        let dir = TempDir::new("saved-mine");
+        let path = dir.0.join("state");
+        // Your comment and your reply to it, saved: only the read post.
+        run(&path, seed(), |app| {
+            press(app, "\nrmine\ns");
+            assert_eq!(app.status, Some("Comment saved"));
+            press(app, "rreply\nsq");
+            assert!(app.posts[0].comments[0].saved && app.posts[0].comments[0].mine);
+            assert!(app.posts[0].comments[0].replies[0].saved);
+        });
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "workit-state 3\nread\tEngineering\tdana\tdead code\n"
+        );
+        // Next to a saved seeded comment, still only that one is written.
+        let mut app = seed();
+        press(&mut app, "\nrmine\nsnsq");
+        assert!(app.posts[0].comments[0].saved, "yours");
+        assert!(app.posts[0].comments[1].saved, "marco, pushed down one");
+        assert_eq!(
+            encode(&app, &seed_joined(&seed())),
+            "workit-state 5\n\
+             read\tEngineering\tdana\tdead code\n\
+             saved\tEngineering\tdana\tdead code\tmarco\tcongrats\n"
+        );
+    }
+
+    #[test]
+    fn a_shared_comment_key_is_saved_only_for_its_first_owner() {
+        let groups = vec![group("Food", true)];
+        let posts = vec![post(
+            &groups,
+            "Food",
+            "chef",
+            "pizza",
+            10,
+            1,
+            vec![c("x", 1, 1, "same"), c("x", 1, 1, "same")],
+        )];
+        let mut app = App::with_data(groups.clone(), posts.clone());
+        app.posts[0].comments[1].saved = true;
+        assert_eq!(
+            encode(&app, &[true]),
+            "workit-state 1\n",
+            "the second comment doesn't own its key"
+        );
+        app.posts[0].comments[0].saved = true;
+        let text = encode(&app, &[true]);
+        assert_eq!(text, "workit-state 5\nsaved\tFood\tchef\tpizza\tx\tsame\n");
+
+        let mut app = App::with_data(groups, posts);
+        assert_eq!(apply(&mut app, text.as_bytes()), Ok(0));
+        assert!(app.posts[0].comments[0].saved);
+        assert!(!app.posts[0].comments[1].saved);
+    }
+
+    #[test]
+    fn a_saved_comment_on_a_hidden_post_is_written() {
+        let mut app = seed();
+        app.posts[0].hidden = true;
+        app.posts[0].comments[1].saved = true;
+        let text = encode(&app, &seed_joined(&app));
+        assert_eq!(
+            text,
+            "workit-state 5\n\
+             hidden\tEngineering\tdana\tdead code\n\
+             saved\tEngineering\tdana\tdead code\tsam\tbroke?\n"
+        );
+        let mut app = seed();
+        assert_eq!(apply(&mut app, text.as_bytes()), Ok(0));
+        assert!(app.posts[0].hidden && app.posts[0].comments[1].saved);
+    }
+
+    #[test]
+    fn a_saved_comment_moves_the_file_to_version_5_and_back() {
+        let marco = |app: &mut App, saved: bool| app.posts[0].comments[0].saved = saved;
+        // Each case: what else is stored, and the version without the
+        // saved comment.
+        type Setup = fn(&mut App);
+        let cases: [(Setup, &str); 5] = [
+            (|_| {}, VERSION),
+            (|app| app.posts[1].hidden = true, VERSION_HIDDEN),
+            (|app| app.posts[1].read = true, VERSION_READ),
+            (
+                |app| {
+                    let poll = app.posts[0].poll.as_mut().unwrap();
+                    poll.options[0].votes += 1;
+                    poll.choice = Some(0);
+                },
+                VERSION_POLL,
+            ),
+            (|app| app.posts[0].saved = true, VERSION),
+        ];
+        for (setup, version) in cases {
+            let mut app = poll_seed();
+            setup(&mut app);
+            let without = encode(&app, &seed_joined(&app));
+            assert!(without.starts_with(&format!("{version}\n")), "{without}");
+            marco(&mut app, true);
+            let with = encode(&app, &seed_joined(&app));
+            assert!(with.starts_with("workit-state 5\n"), "{with}");
+            // Exactly one more line, in seed order right after the post's
+            // own records.
+            assert_eq!(with.lines().count(), without.lines().count() + 1);
+            marco(&mut app, false);
+            assert_eq!(encode(&app, &seed_joined(&app)), without, "back again");
+        }
+        // With no saved comment the file is what it was: saving then
+        // unsaving one leaves `change_everything`'s file byte for byte.
+        let mut app = seed();
+        press(&mut app, "\nns");
+        assert_eq!(app.status, Some("Comment saved"));
+        press(&mut app, "sq");
+        assert!(!app.posts[0].comments[0].saved);
+        change_everything(&mut app);
+        assert_eq!(encode(&app, &seed_joined(&seed())), CHANGED_READ);
+    }
+
+    #[test]
+    fn unsaving_the_last_saved_comment_on_the_comments_tab_goes_back_to_version_3() {
+        let dir = TempDir::new("saved-unsave");
+        let path = dir.0.join("state");
+        fs::write(&path, SAVED_COMMENTS).unwrap();
+        run(&path, seed(), |app| {
+            press(app, "]]]t");
+            assert_eq!(app.saved.list.len(), 2);
+            press(app, "sjs");
+            assert_eq!(app.status, Some("Comment unsaved"));
+            assert_eq!(app.saved.list.len(), 2, "kept until a rebuild");
+        });
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "workit-state 3\n\
+             read\tEngineering\tdana\tdead code\n\
+             vote\tdown\tEngineering\tdana\tdead code\tmarco\tcongrats\tdana\tthanks\tlin\tdeep\n"
+        );
+    }
+
+    #[test]
+    fn a_comment_saved_line_is_malformed_before_version_5() {
+        let marco = "saved\tEngineering\tdana\tdead code\tmarco\tcongrats\n";
+        let vote = "vote\tup\tEngineering\tdana\tdead code\n";
+        for version in [VERSION, VERSION_HIDDEN, VERSION_READ, VERSION_POLL] {
+            let contents = format!("{version}\n{marco}{vote}");
+            let mut app = seed();
+            assert_eq!(apply(&mut app, contents.as_bytes()), Ok(1), "{version}");
+            assert!(!app.posts[0].comments[0].saved, "{version}");
+            assert_eq!(app.posts[0].score, 101, "{version}: the rest loads");
+
+            // Reported, and dropped by the next save.
+            let dir = TempDir::new("saved-old-version");
+            let path = dir.0.join("state");
+            fs::write(&path, &contents).unwrap();
+            let mut app = seed();
+            let (store, message) = Store::load(path.clone(), &mut app);
+            assert!(message.unwrap().contains("ignored 1 malformed line(s)"));
+            store.save(&app).unwrap();
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                format!("{VERSION}\n{vote}"),
+                "{version}"
+            );
+        }
+        // In version 5 it loads. A comment key with an odd number of fields
+        // is malformed there too, and one naming nothing is dropped.
+        let contents = format!(
+            "workit-state 5\n{marco}{vote}\
+             saved\tEngineering\tdana\tdead code\tmarco\n\
+             saved\tEngineering\tdana\tdead code\tnobody\tnothing\n\
+             saved\tEngineering\tdana\tdead code\tsam\tbroke?\tx\ty\n"
+        );
+        let mut app = seed();
+        assert_eq!(apply(&mut app, contents.as_bytes()), Ok(1));
+        assert!(app.posts[0].comments[0].saved);
+        assert!(!app.posts[0].comments[1].saved, "a reply sam doesn't have");
+        // The post's vote comes before its comments' records.
+        assert_eq!(
+            encode(&app, &seed_joined(&seed())),
+            format!("workit-state 5\n{vote}{marco}")
+        );
+    }
+
+    #[test]
+    fn a_version_6_file_with_a_saved_comment_is_left_alone() {
+        let dir = TempDir::new("version-6-saved");
+        let path = dir.0.join("state");
+        let contents = "workit-state 6\n\
+            saved\tEngineering\tdana\tdead code\tmarco\tcongrats\n";
+        fs::write(&path, contents).unwrap();
+        let mut app = seed();
+        let (store, message) = Store::load(path.clone(), &mut app);
+        let message = message.unwrap();
+        assert!(message.contains("left unchanged"), "{message}");
+        assert!(message.contains(
+            "\"workit-state 1\", \"workit-state 2\", \"workit-state 3\", \"workit-state 4\" or \
+             \"workit-state 5\""
+        ));
+        assert!(!app.posts[0].comments[0].saved);
+        press(&mut app, "\nnsq");
         store.save(&app).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
         assert_eq!(dir.entries(), ["state"]);
